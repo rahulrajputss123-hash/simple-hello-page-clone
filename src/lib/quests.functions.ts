@@ -1139,3 +1139,45 @@ export const completeSponsorStep = createServerFn({ method: "POST" })
     const { completeSponsorStepImpl } = await import("./quests/sponsor-ptc.server");
     return await completeSponsorStepImpl(data.sessionToken);
   }));
+
+
+/**
+ * Start a video quest step.
+ * Returns Terabox URL only - never exposes secret code.
+ * Records opened_at server timestamp for min_seconds validation.
+ */
+export const startVideoStep = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        questKey: z.string().min(1).max(40),
+        step: z.number().int().min(1).max(10),
+        isNative: z.boolean().default(false),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("startVideoStep", async ({ data, context }) => {
+    const { startVideoStepImpl } = await import("./quests.server");
+    return startVideoStepImpl(context.userId, data.questKey, data.step, data.isNative);
+  }));
+
+/**
+ * Submit video code for verification.
+ * Verifies code, credits reward, tracks failures with 5-minute lockout after 5 attempts.
+ */
+export const submitVideoCode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        questKey: z.string().min(1).max(40),
+        step: z.number().int().min(1).max(10),
+        code: z.string().min(1).max(100),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("submitVideoCode", async ({ data, context }) => {
+    const { submitVideoCodeImpl } = await import("./quests.server");
+    return submitVideoCodeImpl(context.userId, data.questKey, data.step, data.code);
+  }));

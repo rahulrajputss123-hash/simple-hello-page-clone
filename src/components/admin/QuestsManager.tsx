@@ -50,6 +50,14 @@ type SponsorStep = {
   reward: string;
 };
 
+type VideoStep = {
+  title: string;
+  terabox_url: string;
+  secret_code: string;
+  step_reward: string;
+  min_seconds: string;
+};
+
 type FormState = {
   id?: string;
   key: string;
@@ -66,7 +74,8 @@ type FormState = {
     | "network"
     | "survey"
     | "timed_ptc"
-    | "sponsor_ptc";
+    | "sponsor_ptc"
+    | "video";
   adsRequired: string;
   rewardAmount: string;
   stepReward: string;
@@ -121,6 +130,10 @@ type FormState = {
   sponsorSteps: SponsorStep[];
   sponsorVisits: string;
   sponsorVisitSeconds: string;
+  // Video quest fields
+  videoSteps: VideoStep[];
+  videoFinalBonus: string;
+  videoDetailsText: string;
   // Active Time quest fields
   targetMinutes: string;
   dailyCapMinutes: string;
@@ -241,6 +254,16 @@ const emptyForm = (): FormState => ({
   }],
   sponsorVisits: "3",
   sponsorVisitSeconds: "20",
+  // Video quest defaults
+  videoSteps: [{
+    title: "Step 1",
+    terabox_url: "",
+    secret_code: "",
+    step_reward: "0.01",
+    min_seconds: "0",
+  }],
+  videoFinalBonus: "0.05",
+  videoDetailsText: "Watch the video carefully and find the secret code shown in it. Enter the code to complete each step and earn rewards!",
   // Active Time quest defaults
   targetMinutes: "30",
   dailyCapMinutes: "120",
@@ -393,6 +416,20 @@ export function QuestsManager() {
                 sponsorVisits: Number(state.sponsorVisits) || 3,
                 sponsorVisitSeconds: Number(state.sponsorVisitSeconds) || 20,
                 stepRewards: state.sponsorSteps.map((s) => Number(s.reward) || 0),
+              }
+            : {}),
+          // Video quest fields
+          ...(state.questType === "video"
+            ? {
+                videoSteps: state.videoSteps.map((s) => ({
+                  title: s.title.trim(),
+                  terabox_url: s.terabox_url.trim(),
+                  secret_code: s.secret_code.trim(),
+                  step_reward: Number(s.step_reward) || 0,
+                  min_seconds: Number(s.min_seconds) || 0,
+                })),
+                videoFinalBonus: Number(state.videoFinalBonus) || 0,
+                videoDetailsText: state.videoDetailsText.trim(),
               }
             : {}),
           // Active Time quest fields
@@ -902,6 +939,7 @@ export function QuestsManager() {
                         "feed_article",
                         "timed_ptc",
                         "sponsor_ptc",
+                        "video",
                         "active_time",
                       ] as const
                     ).map((type) => (
@@ -942,7 +980,9 @@ export function QuestsManager() {
                                             ? "Timed PTC"
                                             : type === "sponsor_ptc"
                                               ? "Sponsor PTC"
-                                              : "Active Time"}
+                                              : type === "video"
+                                                ? "Video Quest"
+                                                : "Active Time"}
                       </Button>
                     ))}
                   </div>
@@ -2267,6 +2307,207 @@ export function QuestsManager() {
                         <li>Push opt-in card shown before first sponsor visit</li>
                       </ul>
                     </div>
+                  </div>
+                )}
+
+                {form.questType === "video" && (
+                  <div className="space-y-4">
+                    <p className="text-xs text-muted-foreground">
+                      Video Code Quest: users watch Terabox videos, find secret codes, and enter them to earn rewards.
+                    </p>
+
+                    <Field label="Final Bonus">
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={form.videoFinalBonus}
+                        onChange={(e) => setForm({ ...form, videoFinalBonus: e.target.value })}
+                      />
+                    </Field>
+
+                    <Field label="Instructions (shown to users)">
+                      <textarea
+                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm min-h-[80px]"
+                        value={form.videoDetailsText}
+                        onChange={(e) => setForm({ ...form, videoDetailsText: e.target.value })}
+                        placeholder="Enter instructions for users..."
+                      />
+                    </Field>
+
+                    <Field label="Video Steps (1-10)">
+                      <div className="space-y-3">
+                        {form.videoSteps.map((step, idx) => (
+                          <div key={idx} className="rounded-lg border p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-sm font-semibold">Step {idx + 1}</span>
+                              {idx > 0 && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    const newSteps = form.videoSteps.filter((_, i) => i !== idx);
+                                    setForm({ ...form, videoSteps: newSteps });
+                                  }}
+                                >
+                                  Remove
+                                </Button>
+                              )}
+                            </div>
+
+                            <div>
+                              <Label className="text-xs">Title</Label>
+                              <Input
+                                type="text"
+                                placeholder="e.g. Find the hidden code"
+                                value={step.title}
+                                onChange={(e) => {
+                                  const newSteps = [...form.videoSteps];
+                                  newSteps[idx] = { ...newSteps[idx], title: e.target.value };
+                                  setForm({ ...form, videoSteps: newSteps });
+                                }}
+                              />
+                            </div>
+
+                            <div>
+                              <Label className="text-xs">Terabox URL (https only)</Label>
+                              <Input
+                                type="url"
+                                placeholder="https://terabox.com/..."
+                                value={step.terabox_url}
+                                onChange={(e) => {
+                                  const newSteps = [...form.videoSteps];
+                                  newSteps[idx] = { ...newSteps[idx], terabox_url: e.target.value };
+                                  setForm({ ...form, videoSteps: newSteps });
+                                }}
+                              />
+                            </div>
+
+                            <div>
+                              <Label className="text-xs">Secret Code (3-32 chars, admin only)</Label>
+                              <Input
+                                type="text"
+                                placeholder="SECRET123"
+                                value={step.secret_code}
+                                onChange={(e) => {
+                                  const newSteps = [...form.videoSteps];
+                                  newSteps[idx] = { ...newSteps[idx], secret_code: e.target.value };
+                                  setForm({ ...form, videoSteps: newSteps });
+                                }}
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <Label className="text-xs">Step Reward</Label>
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={step.step_reward}
+                                  onChange={(e) => {
+                                    const newSteps = [...form.videoSteps];
+                                    newSteps[idx] = { ...newSteps[idx], step_reward: e.target.value };
+                                    setForm({ ...form, videoSteps: newSteps });
+                                  }}
+                                />
+                              </div>
+
+                              <div>
+                                <Label className="text-xs">Min Seconds (0-600)</Label>
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  max="600"
+                                  value={step.min_seconds}
+                                  onChange={(e) => {
+                                    const newSteps = [...form.videoSteps];
+                                    newSteps[idx] = { ...newSteps[idx], min_seconds: e.target.value };
+                                    setForm({ ...form, videoSteps: newSteps });
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+
+                        {form.videoSteps.length < 10 && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setForm({
+                                ...form,
+                                videoSteps: [
+                                  ...form.videoSteps,
+                                  {
+                                    title: `Step ${form.videoSteps.length + 1}`,
+                                    terabox_url: "",
+                                    secret_code: "",
+                                    step_reward: "0.01",
+                                    min_seconds: "0",
+                                  },
+                                ],
+                              });
+                            }}
+                          >
+                            + Add Step
+                          </Button>
+                        )}
+                      </div>
+                    </Field>
+
+                    {/* Preview */}
+                    {(() => {
+                      const stepRewards = form.videoSteps.map((s) => Number(s.step_reward) || 0);
+                      const totalStepRewards = stepRewards.reduce((sum, r) => sum + r, 0);
+                      const finalBonus = Number(form.videoFinalBonus) || 0;
+                      const totalPayout = totalStepRewards + finalBonus;
+
+                      // Check for duplicate codes
+                      const codes = form.videoSteps.map(s => s.secret_code.trim().toLowerCase()).filter(Boolean);
+                      const duplicates = codes.filter((code, idx) => codes.indexOf(code) !== idx);
+
+                      return (
+                        <div className="space-y-2">
+                          <div className="rounded-lg border p-3 text-xs space-y-2">
+                            <p className="font-semibold">💰 Payout Preview</p>
+                            <div className="grid grid-cols-2 gap-4">
+                              <div>
+                                <p className="text-muted-foreground">Step rewards:</p>
+                                <p className="text-sm">{formatReward(totalStepRewards)}</p>
+                              </div>
+                              <div>
+                                <p className="text-muted-foreground">Total payout:</p>
+                                <p className="text-sm">
+                                  {formatReward(totalStepRewards)} steps + {formatReward(finalBonus)} bonus = {formatReward(totalPayout)}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {duplicates.length > 0 && (
+                            <div className="rounded-lg border border-destructive bg-destructive/10 p-3 text-xs">
+                              <p className="font-semibold text-destructive">⚠️ Duplicate codes detected!</p>
+                              <p className="text-muted-foreground mt-1">Each step must have a unique secret code.</p>
+                            </div>
+                          )}
+
+                          <div className="rounded-xl border border-blue-500/40 bg-blue-500/5 p-3 text-xs">
+                            <p className="font-semibold text-blue-700 dark:text-blue-400">ℹ️ Video Quest Behavior</p>
+                            <ul className="mt-2 space-y-1 text-muted-foreground list-disc list-inside">
+                              <li>Users watch Terabox videos and find secret codes</li>
+                              <li>Wrong code: shows remaining attempts (5 max)</li>
+                              <li>After 5 failed attempts: 5-minute lockout</li>
+                              <li>Codes compared case-insensitive with constant-time</li>
+                              <li>Secret codes never exposed to client</li>
+                            </ul>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
