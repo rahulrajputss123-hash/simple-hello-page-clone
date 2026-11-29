@@ -2,7 +2,13 @@
 -- Description: Adds support for video quests where users watch Terabox videos and enter codes
 
 -- 1. Add 'video' to quest_type enum
-  DROP CONSTRAINT IF EXISTS quests_quest_type_check;
+-- Drop and recreate the constraint to add 'video' type
+DO $$ 
+BEGIN
+  ALTER TABLE public.quests DROP CONSTRAINT IF EXISTS quests_quest_type_check;
+EXCEPTION
+  WHEN undefined_object THEN NULL;
+END $$;
 
 ALTER TABLE public.quests
   ADD CONSTRAINT quests_quest_type_check
