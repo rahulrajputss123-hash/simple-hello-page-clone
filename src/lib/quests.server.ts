@@ -19,6 +19,20 @@ export type ShortlinkStep = { network: string; url: string };
 
 export type TimedStep = { ad_network: string; push_network: string };
 
+export type VideoStep = {
+  title: string;
+  terabox_url: string;
+  step_reward: number;
+  min_seconds: number;
+};
+
+// Secret codes stored separately in quest_video_secrets table (service role only)
+export type VideoSecretCode = {
+  quest_key: string;
+  step_index: number;
+  secret_code: string;
+};
+
 export type QuestRow = {
   id: string;
   key: string;
@@ -35,7 +49,9 @@ export type QuestRow = {
     | "network"
     | "survey"
     | "timed_ptc"
-    | "active_time";
+    | "active_time"
+    | "sponsor_ptc"
+    | "video";
   ads_required: number;
   /**
    * Completion bonus credited when the entire quest finishes.
@@ -124,6 +140,23 @@ export type QuestRow = {
   daily_cap_minutes: number;
   /** Active Time quest: grace period minutes per offer (default 10). */
   grace_minutes: number;
+  /** Sponsor PTC quest: array of steps with host, content_key, smartlink_url, push_network (1-5). */
+  sponsor_steps: Array<{
+    host: string;
+    content_key: "special_missions" | "marketplace" | "surveys_offers";
+    smartlink_url: string;
+    push_network: "none" | "propush" | "evadav" | "rollerads";
+  }>;
+  /** Sponsor PTC quest: required visits per step (1-10). */
+  sponsor_visits: number;
+  /** Sponsor PTC quest: required seconds per visit (5-300). */
+  sponsor_visit_seconds: number;
+  /** Video quest: array of steps with title, terabox_url, secret_code, step_reward, min_seconds (1-10). */
+  video_steps: VideoStep[];
+  /** Video quest: final bonus reward paid after completing all steps. */
+  video_final_bonus: number;
+  /** Video quest: admin-defined instruction text shown to users. */
+  video_details_text: string;
   is_active: boolean;
   sort_order: number;
   /** 'first_withdrawal' unlocks once profiles.lifetime_withdrawn > 0. */
@@ -193,7 +226,7 @@ export async function listActiveQuestsImpl(
   // NOTE: isNative flag is client-reported and can be spoofed. This is UI filtering only.
   // Server enforcement happens in assertQuestNotLocked / assertQuestPlatform.
   if (isNative === false) {
-    rows = rows.filter((quest) => !quest.app_only);
+    rows = rows.filter((quest) => !quest.app_only && quest.quest_type !== "sponsor_ptc");
   }
 
   const { lifetimeEarned, lifetimeWithdrawn } = userId
@@ -228,6 +261,58 @@ export async function listAdminQuestsImpl(): Promise<QuestRow[]> {
   return (data ?? []).map((r: QuestRow) => normalize(r));
 }
 
+/**
+ * Save video quest secret codes to quest_video_secrets table (service role only).
+ * Deletes existing codes and inserts new ones.
+ */
+async function saveVideoSecrets(
+  questKey: string,
+  videoSteps: Array<{ secret_code: string; [key: string]: any }>,
+): Promise<void> {
+  // Delete existing secrets for this quest
+  await db.from("quest_video_secrets").delete().eq("quest_key", questKey);
+
+  // Insert new secrets
+  const secrets = videoSteps
+    .map((step, idx) => ({
+      quest_key: questKey,
+      step_index: idx,
+      secret_code: step.secret_code.trim(),
+    }))
+    .filter((s) => s.secret_code); // Skip empty codes
+
+  if (secrets.length > 0) {
+    const { error } = await db.from("quest_video_secrets").insert(secrets);
+    if (error) {
+      throw new Error(`Failed to save video secrets: ${error.message}`);
+    }
+  }
+}
+
+/**
+ * Load video quest secret codes from quest_video_secrets table (admin only).
+ * Returns array of secret codes indexed by step_index.
+ */
+export async function loadVideoSecretsImpl(questKey: string): Promise<string[]> {
+  const { data, error } = await db
+    .from("quest_video_secrets")
+    .select("step_index, secret_code")
+    .eq("quest_key", questKey)
+    .order("step_index", { ascending: true });
+
+  if (error) {
+    throw new Error(`Failed to load video secrets: ${error.message}`);
+  }
+
+  // Build array indexed by step_index
+  const secrets: string[] = [];
+  for (const row of data || []) {
+    secrets[row.step_index] = row.secret_code;
+  }
+
+  return secrets;
+}
+
 export type QuestFormInput = {
   id?: string | undefined;
   key: string;
@@ -239,8 +324,14 @@ export type QuestFormInput = {
     | "locker"
     | "checkin"
     | "network"
+    | "survey"
+    | "feed_ptc"
+    | "feed_shortlink"
+    | "feed_article"
     | "timed_ptc"
-    | "active_time";
+    | "sponsor_ptc"
+    | "active_time"
+    | "video";
   adsRequired: number;
   rewardAmount: number;
   /** Default step reward (overridden by stepRewards array if present) */
@@ -276,6 +367,32 @@ export type QuestFormInput = {
   tokenTtlHours: number;
   /** Network: reward hold hours */
   rewardHoldHours: number;
+  /** Network/Feed: credit offer reward to user balance */
+  creditOfferReward?: boolean;
+  /** Survey: required surveys */
+  requiredSurveys?: number;
+  /** Survey: allowed networks */
+  allowedNetworks?: string[];
+  /** Survey: minimum payout USD */
+  minPayoutUsd?: number;
+  /** Survey: maximum LOI */
+  maxLoi?: number | null;
+  /** Feed: kind */
+  feedKind?: "ptc" | "shortlink" | "article" | null;
+  /** Feed: steps count */
+  stepsCount?: number;
+  /** Feed: backup count */
+  backupCount?: number;
+  /** Feed: provider IDs */
+  feedProviderIds?: string[];
+  /** Feed: minimum reward USD */
+  minRewardUsd?: number;
+  /** Feed: minimum completion rate */
+  minCompletionRate?: number;
+  /** Feed: max per network */
+  maxPerNetwork?: number | null;
+  /** Feed: blocked domains */
+  blockedDomains?: string[];
   /** Timed PTC: array of steps (max 10) */
   timedSteps?: TimedStep[] | undefined;
   /** Timed PTC: required seconds per step (10-600) */
@@ -284,6 +401,29 @@ export type QuestFormInput = {
   timedCheckpointSeconds: number;
   /** Timed PTC: maximum allowed failed taps (1-5) */
   timedMaxFailedTaps: number;
+  /** Sponsor PTC: array of steps (1-5) */
+  sponsorSteps?: Array<{
+    host: string;
+    content_key: "special_missions" | "marketplace" | "surveys_offers";
+    smartlink_url: string;
+    push_network: "none" | "propush" | "evadav" | "rollerads";
+  }>;
+  /** Sponsor PTC: required visits per step */
+  sponsorVisits?: number;
+  /** Sponsor PTC: required seconds per visit */
+  sponsorVisitSeconds?: number;
+  /** Video: array of steps with secret_code (1-10) - secret_code saved separately */
+  videoSteps?: Array<{
+    title: string;
+    terabox_url: string;
+    secret_code: string; // Admin-only, saved to quest_video_secrets
+    step_reward: number;
+    min_seconds: number;
+  }>;
+  /** Video: final bonus reward */
+  videoFinalBonus?: number;
+  /** Video: details text */
+  videoDetailsText?: string;
   /** Active Time: target minutes to complete */
   targetMinutes: number;
   /** Active Time: daily cap in minutes */
@@ -303,6 +443,7 @@ export async function upsertQuestImpl(input: QuestFormInput) {
   const lockerUrls = (input.lockerUrls ?? []).map((url) => url.trim()).filter(Boolean);
   const shortlinkSteps = input.shortlinkSteps ?? [];
   const timedSteps = input.timedSteps ?? [];
+  const sponsorSteps = input.sponsorSteps ?? [];
 
   // Upper bounds and malformed URLs are still hard errors — they are mistakes,
   // not an unfinished draft.
@@ -311,6 +452,21 @@ export async function upsertQuestImpl(input: QuestFormInput) {
   }
   if (input.questType === "timed_ptc" && timedSteps.length > 10) {
     throw new Error("A timed PTC quest can have at most 10 steps.");
+  }
+  if (input.questType === "sponsor_ptc") {
+    if (sponsorSteps.length < 1 || sponsorSteps.length > 5) {
+      throw new Error("A sponsor PTC quest must have 1-5 steps.");
+    }
+    // Validate hosts end with .cashgpt.in
+    for (const step of sponsorSteps) {
+      if (!step.host.endsWith(".cashgpt.in")) {
+        throw new Error("All sponsor PTC hosts must end with .cashgpt.in");
+      }
+      // Validate smartlink_url is empty or https
+      if (step.smartlink_url && !/^https:\/\/.+/.test(step.smartlink_url)) {
+        throw new Error("Smartlink URLs must be empty or start with https://");
+      }
+    }
   }
   if (input.questType === "ads" && input.adsRequired < 1) {
     throw new Error("Ads-type quests need at least 1 ad.");
@@ -398,6 +554,18 @@ export async function upsertQuestImpl(input: QuestFormInput) {
     target_minutes: input.questType === "active_time" ? input.targetMinutes : 30,
     daily_cap_minutes: input.questType === "active_time" ? input.dailyCapMinutes : 120,
     grace_minutes: input.questType === "active_time" ? input.graceMinutes : 10,
+    sponsor_steps: input.questType === "sponsor_ptc" ? sponsorSteps : [],
+    sponsor_visits: input.questType === "sponsor_ptc" ? (input.sponsorVisits ?? 3) : 3,
+    sponsor_visit_seconds: input.questType === "sponsor_ptc" ? (input.sponsorVisitSeconds ?? 20) : 20,
+    // Video quest: save only public fields to video_steps (secret_code handled separately)
+    video_steps: input.questType === "video" ? (input.videoSteps ?? []).map(s => ({
+      title: s.title,
+      terabox_url: s.terabox_url,
+      step_reward: s.step_reward,
+      min_seconds: s.min_seconds,
+    })) : [],
+    video_final_bonus: input.questType === "video" ? (input.videoFinalBonus ?? 0) : 0,
+    video_details_text: input.questType === "video" ? (input.videoDetailsText ?? "") : "",
     is_active: isActive,
     sort_order: input.sortOrder,
     lock_type: input.lockType,
@@ -414,10 +582,22 @@ export async function upsertQuestImpl(input: QuestFormInput) {
       .select("id")
       .single();
     if (error) throw new Error(error.message ?? "Could not save quest.");
+    
+    // If video quest, save secret codes to quest_video_secrets
+    if (input.questType === "video" && input.videoSteps) {
+      await saveVideoSecrets(input.key, input.videoSteps);
+    }
+    
     return data;
   }
   const { data, error } = await db.from("quests").insert(row).select("id").single();
   if (error) throw new Error(error.message ?? "Could not create quest.");
+  
+  // If video quest, save secret codes to quest_video_secrets
+  if (input.questType === "video" && input.videoSteps) {
+    await saveVideoSecrets(input.key, input.videoSteps);
+  }
+  
   return data;
 }
 
@@ -2243,4 +2423,374 @@ export async function endActiveTimeGraceImpl(userId: string, questKey: string) {
 
 export async function claimActiveTimeRewardImpl(userId: string, questKey: string) {
   return claimActiveTimeReward(db, userId, questKey);
+}
+
+
+/**
+ * ============================================================================
+ * VIDEO CODE QUEST
+ * ============================================================================
+ * 
+ * Users watch Terabox videos (which show ads), find secret codes in the videos,
+ * and submit them. Server verifies codes instantly, credits step rewards, and
+ * tracks failed attempts with 5-minute lockouts after 5 failures.
+ */
+
+/**
+ * Constant-time string comparison to prevent timing attacks on code guessing.
+ */
+function constantTimeCompare(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i++) {
+    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return result === 0;
+}
+
+/**
+ * Start a video quest step.
+ * Returns the Terabox URL only - never exposes the secret code.
+ * Records opened_at server timestamp for min_seconds validation.
+ */
+export async function startVideoStepImpl(
+  userId: string,
+  questKey: string,
+  stepIndex: number,
+  isNative: boolean,
+): Promise<{
+  sessionId: string;
+  terabox_url: string;
+  step: number;
+  total: number;
+  title: string;
+  min_seconds: number;
+}> {
+  const quest = await getQuestByKey(questKey);
+  if (quest.quest_type !== "video") throw new Error("This quest is not a video quest.");
+  assertQuestPlatform(quest, isNative);
+  
+  if (!quest.video_steps?.length) {
+    throw new Error("This video quest has no steps configured yet.");
+  }
+  
+  await assertQuestNotLocked(userId, quest);
+  
+  const total = quest.video_steps.length;
+  
+  // Validate step index
+  if (stepIndex < 1 || stepIndex > total) {
+    throw new Error("Invalid step number.");
+  }
+  
+  const step = quest.video_steps[stepIndex - 1];
+  if (!step) throw new Error("Step not found.");
+
+  // Get or create session
+  let session = await db
+    .from("quest_sessions")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("quest_key", questKey)
+    .in("status", ["started", "verified"])
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!session.data) {
+    // Create new session
+    const sessionToken = crypto.randomUUID();
+    const created = await db
+      .from("quest_sessions")
+      .insert({
+        user_id: userId,
+        quest_key: quest.key,
+        ads_required: 0,
+        reward_amount: quest.video_final_bonus,
+        quest_type: "video",
+        current_step: 0,
+        session_token: sessionToken,
+      } as never)
+      .select("id")
+      .single();
+    
+    if (created.error) throw new Error("Could not start this video quest.");
+    session = await db
+      .from("quest_sessions")
+      .select("*")
+      .eq("id", created.data.id)
+      .single();
+  }
+
+  const currentStep = Number(session.data.current_step ?? 0);
+  
+  // Only allow opening the next step (current_step + 1)
+  if (stepIndex !== currentStep + 1) {
+    throw new Error("Complete the previous step first.");
+  }
+
+  // Check if user is locked out for this step
+  const { data: attempt } = await db
+    .from("video_step_attempts")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("quest_key", questKey)
+    .eq("step_index", stepIndex)
+    .maybeSingle();
+
+  if (attempt?.locked_until) {
+    const lockedUntil = new Date(attempt.locked_until as string).getTime();
+    if (Date.now() < lockedUntil) {
+      const remainingSeconds = Math.ceil((lockedUntil - Date.now()) / 1000);
+      throw new Error(
+        `Too many failed attempts. Try again in ${remainingSeconds} seconds.`,
+      );
+    }
+  }
+
+  // Upsert attempt record with opened_at timestamp
+  await db
+    .from("video_step_attempts")
+    .upsert({
+      user_id: userId,
+      quest_key: questKey,
+      step_index: stepIndex,
+      opened_at: new Date().toISOString(),
+      failed_count: attempt?.failed_count ?? 0,
+      locked_until: null, // Clear any expired lockout
+    } as never)
+    .eq("user_id", userId)
+    .eq("quest_key", questKey)
+    .eq("step_index", stepIndex);
+
+  return {
+    sessionId: session.data.id as string,
+    terabox_url: step.terabox_url,
+    step: stepIndex,
+    total,
+    title: step.title,
+    min_seconds: step.min_seconds,
+  };
+}
+
+/**
+ * Submit a video code for verification.
+ * Verifies:
+ * - Step order (must be current_step + 1)
+ * - Min seconds elapsed since opened_at
+ * - Not locked out
+ * - Code matches (case-insensitive, trimmed, constant-time comparison)
+ * 
+ * On success: credits step reward idempotently, advances to next step
+ * On failure: increments failed_count, locks for 5 minutes after 5 failures
+ */
+export async function submitVideoCodeImpl(
+  userId: string,
+  questKey: string,
+  stepIndex: number,
+  code: string,
+): Promise<{
+  success: boolean;
+  reward?: number;
+  nextStep?: number | null;
+  total?: number;
+  completed?: boolean;
+  finalBonus?: number;
+  error?: string;
+  remainingAttempts?: number;
+  lockedSeconds?: number;
+}> {
+  const quest = await getQuestByKey(questKey);
+  if (quest.quest_type !== "video") throw new Error("This quest is not a video quest.");
+  
+  if (!quest.video_steps?.length) {
+    throw new Error("This video quest has no steps configured.");
+  }
+  
+  const total = quest.video_steps.length;
+  
+  // Validate step index
+  if (stepIndex < 1 || stepIndex > total) {
+    throw new Error("Invalid step number.");
+  }
+  
+  const step = quest.video_steps[stepIndex - 1];
+  if (!step) throw new Error("Step not found.");
+
+  // Get session
+  const { data: session } = await db
+    .from("quest_sessions")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("quest_key", questKey)
+    .in("status", ["started", "verified"])
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!session) throw new Error("No active session for this quest.");
+
+  const currentStep = Number(session.current_step ?? 0);
+  
+  // Must be the next sequential step
+  if (stepIndex !== currentStep + 1) {
+    throw new Error("Wrong step — go back and start from the app.");
+  }
+
+  // Check if user is locked out
+  const { data: attempt } = await db
+    .from("video_step_attempts")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("quest_key", questKey)
+    .eq("step_index", stepIndex)
+    .maybeSingle();
+
+  if (attempt?.locked_until) {
+    const lockedUntil = new Date(attempt.locked_until as string).getTime();
+    if (Date.now() < lockedUntil) {
+      const remainingSeconds = Math.ceil((lockedUntil - Date.now()) / 1000);
+      return {
+        success: false,
+        error: `Too many failed attempts. Try again in ${remainingSeconds} seconds.`,
+        lockedSeconds: remainingSeconds,
+      };
+    }
+  }
+
+  // Check min_seconds elapsed
+  if (attempt?.opened_at && step.min_seconds > 0) {
+    const openedAt = new Date(attempt.opened_at as string).getTime();
+    const elapsed = (Date.now() - openedAt) / 1000;
+    if (elapsed < step.min_seconds) {
+      return {
+        success: false,
+        error: `Please watch the video for at least ${step.min_seconds} seconds.`,
+        remainingAttempts: Math.max(0, 5 - (attempt.failed_count ?? 0)),
+      };
+    }
+  }
+
+  // Verify code (case-insensitive, trimmed, constant-time)
+  // Read secret code from quest_video_secrets table (service role only)
+  const { data: secretData, error: secretError } = await db
+    .from("quest_video_secrets")
+    .select("secret_code")
+    .eq("quest_key", questKey)
+    .eq("step_index", stepIndex - 1) // 0-indexed in database
+    .maybeSingle();
+
+  if (secretError || !secretData) {
+    throw new Error("Secret code not found for this step.");
+  }
+
+  const submittedCode = code.trim().toLowerCase();
+  const correctCode = secretData.secret_code.trim().toLowerCase();
+  
+  if (!constantTimeCompare(submittedCode, correctCode)) {
+    // Failed attempt - increment count
+    const failedCount = (attempt?.failed_count ?? 0) + 1;
+    const lockout = failedCount >= 5;
+    
+    await db
+      .from("video_step_attempts")
+      .upsert({
+        user_id: userId,
+        quest_key: questKey,
+        step_index: stepIndex,
+        failed_count: failedCount,
+        locked_until: lockout ? new Date(Date.now() + 5 * 60 * 1000).toISOString() : null,
+        opened_at: attempt?.opened_at ?? new Date().toISOString(),
+      } as never)
+      .eq("user_id", userId)
+      .eq("quest_key", questKey)
+      .eq("step_index", stepIndex);
+
+    if (lockout) {
+      return {
+        success: false,
+        error: "Too many failed attempts. Locked for 5 minutes.",
+        lockedSeconds: 300,
+        remainingAttempts: 0,
+      };
+    }
+
+    return {
+      success: false,
+      error: "Incorrect code. Try again.",
+      remainingAttempts: 5 - failedCount,
+    };
+  }
+
+  // Code is correct! Credit step reward idempotently
+  const stepReward = step.step_reward;
+  const credited = await creditStepReward(
+    userId,
+    session.id as string,
+    questKey,
+    quest.label,
+    stepIndex,
+    stepReward,
+  );
+
+  // Reset failed count on success
+  await db
+    .from("video_step_attempts")
+    .upsert({
+      user_id: userId,
+      quest_key: questKey,
+      step_index: stepIndex,
+      failed_count: 0,
+      locked_until: null,
+      opened_at: attempt?.opened_at ?? new Date().toISOString(),
+    } as never)
+    .eq("user_id", userId)
+    .eq("quest_key", questKey)
+    .eq("step_index", stepIndex);
+
+  const isFinal = stepIndex >= total;
+
+  if (isFinal) {
+    // Complete the quest
+    await db
+      .from("quest_sessions")
+      .update({
+        current_step: stepIndex,
+        status: "verified",
+        verified_at: new Date().toISOString(),
+      })
+      .eq("id", session.id)
+      .eq("status", "started");
+
+    const finalBonus = Number(quest.video_final_bonus);
+    if (finalBonus > 0) {
+      await finishQuestSession(
+        userId,
+        session.id as string,
+        finalBonus,
+        `Video quest — ${quest.label}`,
+      );
+    }
+
+    return {
+      success: true,
+      reward: credited,
+      completed: true,
+      finalBonus,
+      total,
+    };
+  }
+
+  // Advance to next step
+  await db
+    .from("quest_sessions")
+    .update({ current_step: stepIndex })
+    .eq("id", session.id);
+
+  return {
+    success: true,
+    reward: credited,
+    nextStep: stepIndex + 1,
+    total,
+  };
 }

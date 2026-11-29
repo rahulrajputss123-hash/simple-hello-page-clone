@@ -147,6 +147,17 @@ export const listAdminQuests = createServerFn({ method: "POST" })
     return listAdminQuestsImpl();
   }));
 
+/** Admin: load video quest secret codes (service role only). */
+export const loadVideoSecrets = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ questKey: z.string() }).parse(input))
+  .handler(withServerTiming("loadVideoSecrets", async ({ data, context }) => {
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    const { loadVideoSecretsImpl } = await import("./quests.server");
+    return loadVideoSecretsImpl(data.questKey);
+  }));
+
 /** Admin: create or update a quest definition. */
 export const saveQuest = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -1022,4 +1033,162 @@ export const claimActiveTimeReward = createServerFn({ method: "POST" })
   .handler(withServerTiming("claimActiveTimeReward", async ({ data, context }) => {
     const { claimActiveTimeRewardImpl } = await import("./quests.server");
     return await claimActiveTimeRewardImpl(context.userId, data.questKey);
+  }));
+
+// ========== Sponsor PTC Quest Functions ==========
+
+/**
+ * Issue a handoff URL for a sponsor PTC step.
+ * Web only (rejects native). Returns URL: https://{step.host}/ptc?t={token}
+ */
+export const issueSponsorHandoff = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        questKey: z.string().min(1).max(40),
+        stepIndex: z.number().int().min(1).max(5),
+        isNative: z.boolean().default(false),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("issueSponsorHandoff", async ({ data, context }) => {
+    const { issueSponsorHandoffImpl } = await import("./quests/sponsor-ptc.server");
+    return await issueSponsorHandoffImpl(
+      context.userId,
+      data.questKey,
+      data.stepIndex,
+      data.isNative,
+    );
+  }));
+
+/**
+ * Redeem a handoff token and create a session token.
+ * Public, no auth required.
+ */
+export const redeemSponsorHandoff = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        token: z.string().min(1),
+        requestHost: z.string().min(1),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("redeemSponsorHandoff", async ({ data }) => {
+    const { redeemSponsorHandoffImpl } = await import("./quests/sponsor-ptc.server");
+    return await redeemSponsorHandoffImpl(data.token, data.requestHost);
+  }));
+
+/**
+ * Get current state for a sponsor PTC session.
+ * Public, requires valid session token.
+ */
+export const getSponsorState = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        sessionToken: z.string().min(1),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("getSponsorState", async ({ data }) => {
+    const { getSponsorStateImpl } = await import("./quests/sponsor-ptc.server");
+    return await getSponsorStateImpl(data.sessionToken);
+  }));
+
+/**
+ * Start a sponsor PTC visit.
+ * Public, requires valid session token.
+ */
+export const startSponsorVisit = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        sessionToken: z.string().min(1),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("startSponsorVisit", async ({ data }) => {
+    const { startSponsorVisitImpl } = await import("./quests/sponsor-ptc.server");
+    return await startSponsorVisitImpl(data.sessionToken);
+  }));
+
+/**
+ * Return from a sponsor PTC visit.
+ * Public, requires valid session token.
+ */
+export const returnSponsorVisit = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        sessionToken: z.string().min(1),
+        wasHidden: z.boolean(),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("returnSponsorVisit", async ({ data }) => {
+    const { returnSponsorVisitImpl } = await import("./quests/sponsor-ptc.server");
+    return await returnSponsorVisitImpl(data.sessionToken, data.wasHidden);
+  }));
+
+/**
+ * Complete a sponsor PTC step.
+ * Derives userId and questKey from session token.
+ * Requires authentication.
+ */
+export const completeSponsorStep = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        sessionToken: z.string().min(1),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("completeSponsorStep", async ({ data }) => {
+    const { completeSponsorStepImpl } = await import("./quests/sponsor-ptc.server");
+    return await completeSponsorStepImpl(data.sessionToken);
+  }));
+
+
+/**
+ * Start a video quest step.
+ * Returns Terabox URL only - never exposes secret code.
+ * Records opened_at server timestamp for min_seconds validation.
+ */
+export const startVideoStep = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        questKey: z.string().min(1).max(40),
+        step: z.number().int().min(1).max(10),
+        isNative: z.boolean().default(false),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("startVideoStep", async ({ data, context }) => {
+    const { startVideoStepImpl } = await import("./quests.server");
+    return startVideoStepImpl(context.userId, data.questKey, data.step, data.isNative);
+  }));
+
+/**
+ * Submit video code for verification.
+ * Verifies code, credits reward, tracks failures with 5-minute lockout after 5 attempts.
+ */
+export const submitVideoCode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        questKey: z.string().min(1).max(40),
+        step: z.number().int().min(1).max(10),
+        code: z.string().min(1).max(100),
+      })
+      .parse(input),
+  )
+  .handler(withServerTiming("submitVideoCode", async ({ data, context }) => {
+    const { submitVideoCodeImpl } = await import("./quests.server");
+    return submitVideoCodeImpl(context.userId, data.questKey, data.step, data.code);
   }));
