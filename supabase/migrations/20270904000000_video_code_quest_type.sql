@@ -1,10 +1,7 @@
 -- Migration: Add video code quest type
 -- Description: Adds support for video quests where users watch Terabox videos and enter codes
--- Author: System
--- Date: 2027-09-04
 
 -- 1. Add 'video' to quest_type enum
-ALTER TABLE public.quests
   DROP CONSTRAINT IF EXISTS quests_quest_type_check;
 
 ALTER TABLE public.quests
