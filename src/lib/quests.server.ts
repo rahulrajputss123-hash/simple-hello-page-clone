@@ -22,9 +22,15 @@ export type TimedStep = { ad_network: string; push_network: string };
 export type VideoStep = {
   title: string;
   terabox_url: string;
-  secret_code: string;
   step_reward: number;
   min_seconds: number;
+};
+
+// Secret codes stored separately in quest_video_secrets table (service role only)
+export type VideoSecretCode = {
+  quest_key: string;
+  step_index: number;
+  secret_code: string;
 };
 
 export type QuestRow = {
@@ -255,6 +261,58 @@ export async function listAdminQuestsImpl(): Promise<QuestRow[]> {
   return (data ?? []).map((r: QuestRow) => normalize(r));
 }
 
+/**
+ * Save video quest secret codes to quest_video_secrets table (service role only).
+ * Deletes existing codes and inserts new ones.
+ */
+async function saveVideoSecrets(
+  questKey: string,
+  videoSteps: Array<{ secret_code: string; [key: string]: any }>,
+): Promise<void> {
+  // Delete existing secrets for this quest
+  await db.from("quest_video_secrets").delete().eq("quest_key", questKey);
+
+  // Insert new secrets
+  const secrets = videoSteps
+    .map((step, idx) => ({
+      quest_key: questKey,
+      step_index: idx,
+      secret_code: step.secret_code.trim(),
+    }))
+    .filter((s) => s.secret_code); // Skip empty codes
+
+  if (secrets.length > 0) {
+    const { error } = await db.from("quest_video_secrets").insert(secrets);
+    if (error) {
+      throw new Error(`Failed to save video secrets: ${error.message}`);
+    }
+  }
+}
+
+/**
+ * Load video quest secret codes from quest_video_secrets table (admin only).
+ * Returns array of secret codes indexed by step_index.
+ */
+export async function loadVideoSecretsImpl(questKey: string): Promise<string[]> {
+  const { data, error } = await db
+    .from("quest_video_secrets")
+    .select("step_index, secret_code")
+    .eq("quest_key", questKey)
+    .order("step_index", { ascending: true });
+
+  if (error) {
+    throw new Error(`Failed to load video secrets: ${error.message}`);
+  }
+
+  // Build array indexed by step_index
+  const secrets: string[] = [];
+  for (const row of data || []) {
+    secrets[row.step_index] = row.secret_code;
+  }
+
+  return secrets;
+}
+
 export type QuestFormInput = {
   id?: string | undefined;
   key: string;
@@ -266,8 +324,14 @@ export type QuestFormInput = {
     | "locker"
     | "checkin"
     | "network"
+    | "survey"
+    | "feed_ptc"
+    | "feed_shortlink"
+    | "feed_article"
     | "timed_ptc"
-    | "active_time";
+    | "sponsor_ptc"
+    | "active_time"
+    | "video";
   adsRequired: number;
   rewardAmount: number;
   /** Default step reward (overridden by stepRewards array if present) */
@@ -303,6 +367,32 @@ export type QuestFormInput = {
   tokenTtlHours: number;
   /** Network: reward hold hours */
   rewardHoldHours: number;
+  /** Network/Feed: credit offer reward to user balance */
+  creditOfferReward?: boolean;
+  /** Survey: required surveys */
+  requiredSurveys?: number;
+  /** Survey: allowed networks */
+  allowedNetworks?: string[];
+  /** Survey: minimum payout USD */
+  minPayoutUsd?: number;
+  /** Survey: maximum LOI */
+  maxLoi?: number | null;
+  /** Feed: kind */
+  feedKind?: "ptc" | "shortlink" | "article" | null;
+  /** Feed: steps count */
+  stepsCount?: number;
+  /** Feed: backup count */
+  backupCount?: number;
+  /** Feed: provider IDs */
+  feedProviderIds?: string[];
+  /** Feed: minimum reward USD */
+  minRewardUsd?: number;
+  /** Feed: minimum completion rate */
+  minCompletionRate?: number;
+  /** Feed: max per network */
+  maxPerNetwork?: number | null;
+  /** Feed: blocked domains */
+  blockedDomains?: string[];
   /** Timed PTC: array of steps (max 10) */
   timedSteps?: TimedStep[] | undefined;
   /** Timed PTC: required seconds per step (10-600) */
@@ -311,6 +401,29 @@ export type QuestFormInput = {
   timedCheckpointSeconds: number;
   /** Timed PTC: maximum allowed failed taps (1-5) */
   timedMaxFailedTaps: number;
+  /** Sponsor PTC: array of steps (1-5) */
+  sponsorSteps?: Array<{
+    host: string;
+    content_key: "special_missions" | "marketplace" | "surveys_offers";
+    smartlink_url: string;
+    push_network: "none" | "propush" | "evadav" | "rollerads";
+  }>;
+  /** Sponsor PTC: required visits per step */
+  sponsorVisits?: number;
+  /** Sponsor PTC: required seconds per visit */
+  sponsorVisitSeconds?: number;
+  /** Video: array of steps with secret_code (1-10) - secret_code saved separately */
+  videoSteps?: Array<{
+    title: string;
+    terabox_url: string;
+    secret_code: string; // Admin-only, saved to quest_video_secrets
+    step_reward: number;
+    min_seconds: number;
+  }>;
+  /** Video: final bonus reward */
+  videoFinalBonus?: number;
+  /** Video: details text */
+  videoDetailsText?: string;
   /** Active Time: target minutes to complete */
   targetMinutes: number;
   /** Active Time: daily cap in minutes */
@@ -444,6 +557,15 @@ export async function upsertQuestImpl(input: QuestFormInput) {
     sponsor_steps: input.questType === "sponsor_ptc" ? sponsorSteps : [],
     sponsor_visits: input.questType === "sponsor_ptc" ? (input.sponsorVisits ?? 3) : 3,
     sponsor_visit_seconds: input.questType === "sponsor_ptc" ? (input.sponsorVisitSeconds ?? 20) : 20,
+    // Video quest: save only public fields to video_steps (secret_code handled separately)
+    video_steps: input.questType === "video" ? (input.videoSteps ?? []).map(s => ({
+      title: s.title,
+      terabox_url: s.terabox_url,
+      step_reward: s.step_reward,
+      min_seconds: s.min_seconds,
+    })) : [],
+    video_final_bonus: input.questType === "video" ? (input.videoFinalBonus ?? 0) : 0,
+    video_details_text: input.questType === "video" ? (input.videoDetailsText ?? "") : "",
     is_active: isActive,
     sort_order: input.sortOrder,
     lock_type: input.lockType,
@@ -460,10 +582,22 @@ export async function upsertQuestImpl(input: QuestFormInput) {
       .select("id")
       .single();
     if (error) throw new Error(error.message ?? "Could not save quest.");
+    
+    // If video quest, save secret codes to quest_video_secrets
+    if (input.questType === "video" && input.videoSteps) {
+      await saveVideoSecrets(input.key, input.videoSteps);
+    }
+    
     return data;
   }
   const { data, error } = await db.from("quests").insert(row).select("id").single();
   if (error) throw new Error(error.message ?? "Could not create quest.");
+  
+  // If video quest, save secret codes to quest_video_secrets
+  if (input.questType === "video" && input.videoSteps) {
+    await saveVideoSecrets(input.key, input.videoSteps);
+  }
+  
   return data;
 }
 
@@ -2538,8 +2672,20 @@ export async function submitVideoCodeImpl(
   }
 
   // Verify code (case-insensitive, trimmed, constant-time)
+  // Read secret code from quest_video_secrets table (service role only)
+  const { data: secretData, error: secretError } = await db
+    .from("quest_video_secrets")
+    .select("secret_code")
+    .eq("quest_key", questKey)
+    .eq("step_index", stepIndex - 1) // 0-indexed in database
+    .maybeSingle();
+
+  if (secretError || !secretData) {
+    throw new Error("Secret code not found for this step.");
+  }
+
   const submittedCode = code.trim().toLowerCase();
-  const correctCode = step.secret_code.trim().toLowerCase();
+  const correctCode = secretData.secret_code.trim().toLowerCase();
   
   if (!constantTimeCompare(submittedCode, correctCode)) {
     // Failed attempt - increment count

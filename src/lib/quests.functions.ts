@@ -147,6 +147,17 @@ export const listAdminQuests = createServerFn({ method: "POST" })
     return listAdminQuestsImpl();
   }));
 
+/** Admin: load video quest secret codes (service role only). */
+export const loadVideoSecrets = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ questKey: z.string() }).parse(input))
+  .handler(withServerTiming("loadVideoSecrets", async ({ data, context }) => {
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    const { loadVideoSecretsImpl } = await import("./quests.server");
+    return loadVideoSecretsImpl(data.questKey);
+  }));
+
 /** Admin: create or update a quest definition. */
 export const saveQuest = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])

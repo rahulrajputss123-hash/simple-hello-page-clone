@@ -31,6 +31,7 @@ import {
   listAdminQuests,
   saveQuest,
   listSdkProvidersForQuests,
+  loadVideoSecrets,
 } from "@/lib/quests.functions";
 import type { QuestRow, ShortlinkStep } from "@/lib/quests.server";
 import { LOCKER_MAX_URLS, SHORTLINK_MAX_STEPS, SHORTLINK_MIN_STEPS } from "@/lib/coinquest";
@@ -491,7 +492,20 @@ export function QuestsManager() {
     onError,
   });
 
-  const openEdit = (quest: QuestRow) =>
+  const fetchVideoSecrets = useServerFn(loadVideoSecrets);
+
+  const openEdit = async (quest: QuestRow) => {
+    // For video quests, load secret codes from server
+    let videoSecretsArray: string[] = [];
+    if (quest.quest_type === "video") {
+      try {
+        videoSecretsArray = await fetchVideoSecrets({ questKey: quest.key });
+      } catch (error) {
+        console.error("Failed to load video secrets:", error);
+        toast.error("Failed to load secret codes");
+      }
+    }
+
     setForm({
       id: quest.id,
       key: quest.key,
@@ -628,10 +642,10 @@ export function QuestsManager() {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       videoSteps:
         Array.isArray((quest as any).video_steps) && (quest as any).video_steps.length > 0
-          ? (quest as any).video_steps.map((s: any) => ({
+          ? (quest as any).video_steps.map((s: any, idx: number) => ({
               title: s.title || "",
               terabox_url: s.terabox_url || "",
-              secret_code: s.secret_code || "",
+              secret_code: videoSecretsArray[idx] || "", // Load from quest_video_secrets table
               step_reward: String(s.step_reward ?? 0),
               min_seconds: String(s.min_seconds ?? 0),
             }))
@@ -648,6 +662,7 @@ export function QuestsManager() {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       graceMinutes: String((quest as any).grace_minutes ?? 10),
     });
+  };
 
   const { noLinksYet, filledLockerUrls } = form
     ? linkInfo(form)
