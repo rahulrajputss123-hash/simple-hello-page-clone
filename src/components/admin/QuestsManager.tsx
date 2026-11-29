@@ -167,6 +167,34 @@ function linkInfo(state: FormState) {
 }
 
 /**
+ * Video quest validation helper.
+ */
+function videoInfo(state: FormState) {
+  const filledSteps = state.videoSteps.filter(
+    (s) => s.title.trim() || s.terabox_url.trim() || s.secret_code.trim()
+  );
+  const allValid = filledSteps.every(
+    (s) =>
+      s.title.trim() &&
+      s.terabox_url.trim().startsWith("https://") &&
+      s.secret_code.trim().length >= 3 &&
+      s.secret_code.trim().length <= 32 &&
+      Number(s.step_reward) >= 0 &&
+      Number(s.min_seconds) >= 0 &&
+      Number(s.min_seconds) <= 600
+  );
+  const codes = filledSteps.map((s) => s.secret_code.trim().toLowerCase());
+  const hasDuplicateCodes = codes.length !== new Set(codes).size;
+
+  return {
+    filledSteps,
+    allValid,
+    hasDuplicateCodes,
+    validCount: filledSteps.length >= 1 && filledSteps.length <= 10,
+  };
+}
+
+/**
  * One-line lock summary for the admin list.
  *
  * Handles every lock_type explicitly — the previous inline ternary only covered
@@ -596,6 +624,22 @@ export function QuestsManager() {
       sponsorVisits: String((quest as any).sponsor_visits ?? 3),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       sponsorVisitSeconds: String((quest as any).sponsor_visit_seconds ?? 20),
+      // Video quest fields
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      videoSteps:
+        Array.isArray((quest as any).video_steps) && (quest as any).video_steps.length > 0
+          ? (quest as any).video_steps.map((s: any) => ({
+              title: s.title || "",
+              terabox_url: s.terabox_url || "",
+              secret_code: s.secret_code || "",
+              step_reward: String(s.step_reward ?? 0),
+              min_seconds: String(s.min_seconds ?? 0),
+            }))
+          : [{ title: "", terabox_url: "", secret_code: "", step_reward: "0", min_seconds: "0" }],
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      videoFinalBonus: String((quest as any).video_final_bonus ?? 0),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      videoDetailsText: (quest as any).video_details_text ?? "",
       // Active Time quest fields
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       targetMinutes: String((quest as any).target_minutes ?? 30),
@@ -642,6 +686,15 @@ export function QuestsManager() {
                       ? Number(form.targetMinutes) > 0 &&
                         Number(form.dailyCapMinutes) > 0 &&
                         Number(form.graceMinutes) > 0
+                      : form.questType === "video"
+                        ? (() => {
+                            const info = videoInfo(form);
+                            return (
+                              info.validCount &&
+                              info.allValid &&
+                              !info.hasDuplicateCodes
+                            );
+                          })()
                       : form.questType === "feed_ptc" ||
                         form.questType === "feed_shortlink" ||
                         form.questType === "feed_article"
@@ -706,6 +759,24 @@ export function QuestsManager() {
                                         : form.questType === "active_time" &&
                                             Number(form.graceMinutes) <= 0
                                           ? "Active time quest must have grace minutes > 0"
+                                          : form.questType === "video" &&
+                                              (() => {
+                                                const info = videoInfo(form);
+                                                return !info.validCount;
+                                              })()
+                                            ? "Video quest must have 1-10 steps"
+                                            : form.questType === "video" &&
+                                                (() => {
+                                                  const info = videoInfo(form);
+                                                  return info.hasDuplicateCodes;
+                                                })()
+                                              ? "Video quest cannot have duplicate secret codes"
+                                              : form.questType === "video" &&
+                                                  !(() => {
+                                                    const info = videoInfo(form);
+                                                    return info.allValid;
+                                                  })()
+                                                ? "All video steps must have title, https:// URL, 3-32 char code, reward ≥ 0, min_seconds 0-600"
                                           : (form.questType === "feed_ptc" ||
                                           form.questType === "feed_shortlink" ||
                                           form.questType === "feed_article") &&

@@ -1,11 +1,12 @@
-import { AlertTriangle, ArrowUpRight, Check, ExternalLink, Info, Loader2, Play } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, ExternalLink, Info, Loader2, Play, Send } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { AppBottomSheet } from "@/components/AppBottomSheet";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { formatReward } from "@/lib/format-reward";
-import { checkInToday, getNetworkQuestProgress, openQuestNetwork, fetchSurveyFeed, startSurveyQuest, getSurveyQuestProgress } from "@/lib/quests.functions";
+import { checkInToday, getNetworkQuestProgress, openQuestNetwork, fetchSurveyFeed, startSurveyQuest, getSurveyQuestProgress, startVideoStep, submitVideoCode } from "@/lib/quests.functions";
 import {
   deriveQuestView,
   QUEST_ACCENTS,
@@ -52,6 +53,48 @@ export function QuestDetailsDialog({
   const view = quest ? deriveQuestView(quest, active, credited, activeTimeProgress) : null;
   const started = Boolean(view && view.progress > 0);
   const [checkinSubmitting, setCheckinSubmitting] = useState(false);
+  
+  // Video quest code submission
+  const [videoCode, setVideoCode] = useState("");
+  const [videoCodeSubmitting, setVideoCodeSubmitting] = useState(false);
+  const submitCode = useServerFn(submitVideoCode);
+  const queryClient = useQueryClient();
+
+  const handleVideoCodeSubmit = async () => {
+    if (!quest || !view || videoCode.trim().length < 3) return;
+    
+    setVideoCodeSubmitting(true);
+    try {
+      const result = await submitCode({
+        data: {
+          questKey: quest.key,
+          stepIndex: view.progress,
+          code: videoCode.trim(),
+        },
+      });
+
+      if ("success" in result && result.success) {
+        toast.success(result.message || "Code verified! Reward credited.");
+        setVideoCode("");
+        
+        // Refresh quest data
+        await queryClient.invalidateQueries({ queryKey: ["quests-active"] });
+        await queryClient.invalidateQueries({ queryKey: ["quest-sessions"] });
+        
+        // Close dialog if quest is complete
+        if (result.quest_complete) {
+          onOpenChange(false);
+        }
+      } else if ("error" in result) {
+        toast.error(result.error);
+      }
+    } catch (error: any) {
+      console.error("Video code submission failed:", error);
+      toast.error(error.message || "Failed to submit code");
+    } finally {
+      setVideoCodeSubmitting(false);
+    }
+  };
 
   // Checkin quest specific: detect if today is incomplete
   const isCheckin = quest?.quest_type === "checkin";
@@ -103,6 +146,10 @@ export function QuestDetailsDialog({
                     ? started
                       ? "Continue"
                       : "Start Quest"
+                    : quest.quest_type === "video"
+                      ? started
+                        ? "Continue"
+                        : "Start Quest"
                     : quest.quest_type === "active_time"
                       ? credited
                         ? "Reward Credited"
@@ -477,6 +524,125 @@ export function QuestDetailsDialog({
             credited={credited}
             open={open}
           />
+        )}
+
+        {/* Video quest: step progress and code input */}
+        {quest.quest_type === "video" && (
+          <>
+            {/* Details text */}
+            {quest.video_details_text && (
+              <section
+                className="flex items-start gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-sm text-primary"
+                data-testid="quest-details-video-instructions"
+              >
+                <Info className="size-4 shrink-0 mt-0.5" />
+                <span className="whitespace-pre-wrap">{quest.video_details_text}</span>
+              </section>
+            )}
+
+            {/* Step progress */}
+            {view && !credited && (
+              <section className="space-y-2" data-testid="quest-details-video-steps">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Your Progress
+                </p>
+                <div className="space-y-2">
+                  {quest.video_steps?.map((step, idx) => {
+                    const stepNum = idx + 1;
+                    const isCompleted = view.progress >= stepNum;
+                    const isCurrent = view.progress === idx;
+                    const isLocked = view.progress < idx;
+
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex items-center gap-3 rounded-lg border p-3 ${
+                          isCompleted
+                            ? "border-primary/30 bg-primary/5"
+                            : isCurrent
+                              ? "border-primary/50 bg-primary/10"
+                              : "border-muted bg-muted/30 opacity-60"
+                        }`}
+                        data-testid={`video-step-${stepNum}`}
+                      >
+                        <div
+                          className={`flex size-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${
+                            isCompleted
+                              ? "bg-primary text-primary-foreground"
+                              : isCurrent
+                                ? "bg-primary/20 text-primary"
+                                : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {isCompleted ? <Check className="size-4" /> : stepNum}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium">{step.title}</p>
+                          <p className="text-xs text-muted-foreground">
+                            Reward: {formatReward(step.step_reward)}
+                          </p>
+                        </div>
+                        {isCurrent && !isCompleted && (
+                          <Play className="size-4 text-primary" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Code input for current step */}
+            {view && !credited && started && view.progress < view.total && (
+              <section className="space-y-2" data-testid="quest-details-video-code-input">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Enter Code
+                </p>
+                <div className="flex gap-2">
+                  <Input
+                    type="text"
+                    placeholder="Enter secret code"
+                    value={videoCode}
+                    onChange={(e) => setVideoCode(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && videoCode.trim().length >= 3 && !videoCodeSubmitting) {
+                        void handleVideoCodeSubmit();
+                      }
+                    }}
+                    disabled={videoCodeSubmitting}
+                    className="flex-1"
+                    data-testid="video-code-input"
+                  />
+                  <Button
+                    onClick={handleVideoCodeSubmit}
+                    disabled={videoCode.trim().length < 3 || videoCodeSubmitting}
+                    variant="jade"
+                    size="icon"
+                    data-testid="video-code-submit"
+                  >
+                    {videoCodeSubmitting ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Send className="size-4" />
+                    )}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Watch the video and find the secret code shown in it
+                </p>
+              </section>
+            )}
+
+            {/* Completed state */}
+            {credited && (
+              <section className="rounded-xl border border-primary/30 bg-primary/5 p-3 text-center">
+                <p className="text-sm font-semibold text-primary">All Steps Completed!</p>
+                <p className="mt-1 text-xs text-primary/80">
+                  You earned {formatReward(quest.reward_amount)}
+                </p>
+              </section>
+            )}
+          </>
         )}
 
         {/* Active Time quest: progress and status */}

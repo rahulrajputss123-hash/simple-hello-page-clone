@@ -20,6 +20,7 @@ import {
   updateUserTimezone,
   getActiveTimeQuestKey,
   issueSponsorHandoff,
+  startVideoStep,
 } from "@/lib/quests.functions";
 import { formatLockReason } from "@/lib/lock-state";
 import { isNativePlatform } from "@/lib/platform";
@@ -399,6 +400,24 @@ export function StarterQuests() {
           setBusy(null);
         });
       setPendingQuest(null);
+    } else if (q.quest_type === "video") {
+      // Start video step and open Terabox URL
+      startVideoStep({ data: { questKey: q.key, stepIndex: nextStep } })
+        .then((result) => {
+          if ("url" in result && result.url) {
+            window.open(result.url, "_blank");
+            toast.success(`Step ${result.step}/${result.total}: ${result.title}`);
+          } else if ("error" in result) {
+            toast.error(result.error);
+          }
+          setBusy(null);
+        })
+        .catch((err) => {
+          console.error("Failed to start video step:", err);
+          toast.error(err.message || "Failed to start video quest");
+          setBusy(null);
+        });
+      setPendingQuest(null);
     } else if (q.quest_type === "shortlink") {
       runShortlink.mutate({ questKey: q.key, step: nextStep });
     } else if (q.quest_type === "locker") {
@@ -448,8 +467,8 @@ export function StarterQuests() {
       >
         {quests.data
           .filter((quest) => {
-            // Hide timed_ptc and sponsor_ptc quests from native app
-            if ((quest.quest_type === "timed_ptc" || quest.quest_type === "sponsor_ptc") && isNativePlatform()) {
+            // Hide timed_ptc, sponsor_ptc, and video quests from native app (web only)
+            if ((quest.quest_type === "timed_ptc" || quest.quest_type === "sponsor_ptc" || quest.quest_type === "video") && isNativePlatform()) {
               return false;
             }
             return true;
