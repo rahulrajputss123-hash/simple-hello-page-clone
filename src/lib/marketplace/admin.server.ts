@@ -47,7 +47,8 @@ export type AdminProofView = {
   campaignTitle: string;
   publisherId: string;
   publisherName: string;
-  proofPaths: string[]; // Array!
+  proofPaths: string[]; // Raw storage paths
+  proofUrls: Array<{ url: string | null; path: string }>; // Signed URLs (null if file missing)
   userNote: string | null;
   status: SubmissionStatus;
   rejectionReason: string | null;
@@ -190,6 +191,38 @@ export async function listPendingProofsImpl(): Promise<AdminProofView[]> {
 
   const profileMap = new Map((profiles ?? []).map((p) => [p.id, p]));
 
+  // Collect all proof paths for batch signed URL generation
+  const allPaths: string[] = [];
+  const pathToSubmissionMap = new Map<string, string>(); // path -> submission_id
+  
+  for (const submission of data) {
+    if (Array.isArray(submission.proof_paths)) {
+      for (const path of submission.proof_paths) {
+        allPaths.push(path);
+        pathToSubmissionMap.set(path, submission.id);
+      }
+    }
+  }
+
+  // Generate signed URLs in ONE batch (1 hour expiry)
+  const { data: signedUrls, error: signError } = await supabaseAdmin.storage
+    .from("offer-proofs")
+    .createSignedUrls(allPaths, 3600);
+
+  if (signError) {
+    console.error("Failed to create signed URLs:", signError);
+  }
+
+  // Build a map of path -> signed URL (null if file missing)
+  const pathToUrlMap = new Map<string, string | null>();
+  if (signedUrls) {
+    for (let i = 0; i < allPaths.length; i++) {
+      const path = allPaths[i];
+      const urlData = signedUrls[i];
+      pathToUrlMap.set(path, urlData?.signedUrl ?? null);
+    }
+  }
+
   return (
     (data ?? []) as Array<CampaignSubmissionRow & { campaigns: { name: string } | null }>
   ).map((s) => ({
@@ -198,7 +231,11 @@ export async function listPendingProofsImpl(): Promise<AdminProofView[]> {
     campaignTitle: s.campaigns?.name ?? "Campaign",
     publisherId: s.user_id, // NOT publisher_id!
     publisherName: profileMap.get(s.user_id)?.name ?? "User",
-    proofPaths: s.proof_paths, // Array!
+    proofPaths: s.proof_paths, // Raw paths
+    proofUrls: (s.proof_paths || []).map((path) => ({
+      path,
+      url: pathToUrlMap.get(path) ?? null,
+    })),
     userNote: s.user_note,
     status: s.status,
     rejectionReason: s.rejection_reason,

@@ -15,7 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { BackLink, VerificationBadge } from "@/components/marketplace/Preview";
 import { useAuth } from "@/lib/auth";
 import { formatMoney } from "@/lib/coinquest";
-import { listActiveCampaigns, recordClick, submitProofForCampaign } from "@/lib/marketplace.functions";
+import { listActiveCampaigns, recordClick, submitProofForCampaign, requestCampaignProofUploadUrls } from "@/lib/marketplace.functions";
+import { resizeAndConvertToWebP } from "@/lib/image-resize";
 import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated/microtask/$id")({
