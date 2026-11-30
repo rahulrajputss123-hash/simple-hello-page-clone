@@ -70,21 +70,7 @@ function MicrotaskDetailPage() {
   const [notes, setNotes] = useState("");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  // Helper to convert File to base64
-  const fileToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = () => {
-        const result = reader.result as string;
-        // Remove data:image/jpeg;base64, prefix
-        const base64 = result.split(',')[1];
-        resolve(base64);
-      };
-      reader.onerror = error => reject(error);
-    });
-  };
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
 
   const clickMutation = useMutation({
     mutationFn: () =>
@@ -131,6 +117,8 @@ function MicrotaskDetailPage() {
     },
   });
 
+  const uploadUrlsFn = useServerFn(requestCampaignProofUploadUrls);
+
   const proofMutation = useMutation({
     mutationFn: async () => {
       if (!session?.user.id) throw new Error("Please sign in to submit proof.");
@@ -138,29 +126,56 @@ function MicrotaskDetailPage() {
       const c = campaigns.data?.find((campaign) => campaign.id === id);
       if (!c) throw new Error("Task not found.");
 
-      // Convert files to base64
-      const filesData = await Promise.all(
-        files.map(async (file) => ({
-          name: file.name,
-          type: file.type,
-          base64: await fileToBase64(file),
-        }))
-      );
+      // Request signed upload URLs
+      setUploadProgress(`Preparing upload...`);
+      const { uploadUrls } = await uploadUrlsFn({
+        data: {
+          campaignId: id,
+          fileCount: files.length,
+        },
+      });
 
+      // Upload files in parallel
+      const uploadPromises = files.map(async (file, index) => {
+        const { uploadUrl, path } = uploadUrls[index];
+        
+        setUploadProgress(`Uploading ${index + 1}/${files.length}`);
+        
+        const response = await fetch(uploadUrl, {
+          method: "PUT",
+          body: file,
+          headers: {
+            "Content-Type": file.type,
+          },
+        });
+
+        if (!response.ok) {
+          throw new Error(`Failed to upload ${file.name}`);
+        }
+
+        return path;
+      });
+
+      const proofPaths = await Promise.all(uploadPromises);
+
+      // Submit proof with paths only
+      setUploadProgress("Submitting...");
       return submitProofFn({
         data: {
           campaignId: id,
-          files: filesData,
+          proofPaths,
           fieldValues,
           userNote: notes,
         },
       });
     },
     onSuccess: () => {
+      setUploadProgress(null);
       toast.success("Proof submitted! We'll review it soon.");
       navigate({ to: "/my-submissions" });
     },
     onError: (err) => {
+      setUploadProgress(null);
       const msg = err instanceof Error ? err.message : "Could not submit proof";
       
       // Extract detail from MKT_INVALID_PROOF errors
@@ -416,7 +431,7 @@ function MicrotaskDetailPage() {
                   accept="image/jpeg,image/png,image/webp"
                   multiple={maxImages > 1}
                   className="sr-only"
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const selected = Array.from(e.target.files ?? []);
                     const maxSize = 5 * 1024 * 1024; // 5MB
                     
@@ -444,10 +459,22 @@ function MicrotaskDetailPage() {
                       setErrorMessage(`Maximum ${maxImages} images allowed.`);
                     }
                     
-                    setFiles(valid);
-                    setPreview(valid[0] ? URL.createObjectURL(valid[0]) : null);
-                    if (valid.length > 0) {
-                      setErrorMessage(null);
+                    // Compress images
+                    setUploadProgress(`Compressing ${valid.length} image${valid.length > 1 ? 's' : ''}...`);
+                    try {
+                      const compressed = await Promise.all(
+                        valid.map(file => resizeAndConvertToWebP(file, 1600, 0.8))
+                      );
+                      
+                      setFiles(compressed);
+                      setPreview(compressed[0] ? URL.createObjectURL(compressed[0]) : null);
+                      if (compressed.length > 0) {
+                        setErrorMessage(null);
+                      }
+                      setUploadProgress(null);
+                    } catch (error) {
+                      setErrorMessage("Failed to compress images. Please try again.");
+                      setUploadProgress(null);
                     }
                   }}
                 />
@@ -499,10 +526,10 @@ function MicrotaskDetailPage() {
               variant="gold"
               size="lg"
               className="w-full"
-              disabled={proofMutation.isPending}
+              disabled={proofMutation.isPending || uploadProgress !== null}
               data-testid="proof-submit"
             >
-              {proofMutation.isPending ? "Submitting..." : "Submit proof"}
+              {uploadProgress || (proofMutation.isPending ? "Submitting..." : "Submit proof")}
             </Button>
             
             <p className="text-xs text-center text-muted-foreground">
