@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { type CampaignRow, type UntypedClient, MktRpcError, mktDb, mktRpc, num } from "./db.server";
 import type { CampaignSubmissionRow, SubmissionStatus } from "./publisher.server";
 
@@ -215,38 +216,67 @@ export async function listPendingProofsImpl(): Promise<AdminProofView[]> {
     // Only call createSignedUrls if we have paths (never with empty array)
     if (allPaths.length > 0) {
       try {
+        console.log(`[Admin Proofs] Generating signed URLs for ${allPaths.length} paths`);
+        console.log(`[Admin Proofs] First 3 paths:`, allPaths.slice(0, 3));
+        console.log(`[Admin Proofs] SUPABASE_URL: ${process.env.SUPABASE_URL ? 'SET' : 'MISSING'}`);
+        console.log(`[Admin Proofs] SERVICE_ROLE_KEY: ${process.env.SUPABASE_SERVICE_ROLE_KEY ? 'SET (length=' + process.env.SUPABASE_SERVICE_ROLE_KEY.length + ')' : 'MISSING'}`);
+        
         const { data: signedUrls, error: signError } = await supabaseAdmin.storage
           .from("offer-proofs")
           .createSignedUrls(allPaths, 3600);
 
         if (signError) {
-          console.error("Failed to create signed URLs:", signError);
-          // Don't fail the whole list - set all to null
-          for (const path of allPaths) {
-            pathToUrlMap.set(path, null);
-          }
+          console.error("❌ [Admin Proofs] Failed to create signed URLs");
+          console.error("Error object:", JSON.stringify(signError, null, 2));
+          console.error("Error message:", signError.message);
+          console.error("Error name:", signError.name);
+          
+          // Surface this error to UI instead of silently failing
+          throw new Error(`Failed to generate proof URLs: ${signError.message}`);
         } else if (signedUrls) {
           // Map results back by path
           // One bad/missing file should give { url: null } for that path only
+          let successCount = 0;
+          let errorCount = 0;
+          
           for (let i = 0; i < allPaths.length; i++) {
             const path = allPaths[i];
             const urlData = signedUrls[i];
             
             // If there's an error for this specific file, set url to null
             if (urlData?.error) {
+              console.log(`⚠️  [Admin Proofs] File error for ${path}:`, urlData.error);
               pathToUrlMap.set(path, null);
+              errorCount++;
+            } else if (urlData?.signedUrl) {
+              pathToUrlMap.set(path, urlData.signedUrl);
+              successCount++;
             } else {
-              pathToUrlMap.set(path, urlData?.signedUrl ?? null);
+              console.log(`⚠️  [Admin Proofs] No URL returned for ${path}`);
+              pathToUrlMap.set(path, null);
+              errorCount++;
             }
           }
+          
+          console.log(`✅ [Admin Proofs] Signed URLs: ${successCount} success, ${errorCount} errors out of ${allPaths.length} total`);
+          
+          if (successCount === 0 && errorCount > 0) {
+            console.error("❌ [Admin Proofs] ALL files failed to sign - check bucket permissions");
+          }
+        } else {
+          console.error("❌ [Admin Proofs] createSignedUrls returned null data");
+          throw new Error("Storage API returned no data for signed URLs");
         }
       } catch (signError) {
         // Catch any unexpected errors during signing
-        console.error("Unexpected error creating signed URLs:", signError);
-        // Set all paths to null instead of failing
-        for (const path of allPaths) {
-          pathToUrlMap.set(path, null);
-        }
+        console.error("❌ [Admin Proofs] Unexpected error creating signed URLs");
+        console.error("Error:", signError);
+        console.error("Stack:", signError instanceof Error ? signError.stack : "No stack");
+        
+        // Don't silently swallow - re-throw so UI shows error
+        throw new Error(
+          `Failed to load proof images: ${signError instanceof Error ? signError.message : String(signError)}`
+        );
       }
     }
 

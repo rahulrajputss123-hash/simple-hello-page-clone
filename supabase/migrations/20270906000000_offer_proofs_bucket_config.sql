@@ -1,11 +1,19 @@
 -- Configure offer-proofs bucket with file size limit and allowed MIME types
 
--- Set 5MB file size limit and restrict to image types only
-UPDATE storage.buckets
-SET 
-  file_size_limit = 5242880, -- 5MB in bytes
-  allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp']::text[]
-WHERE id = 'offer-proofs';
+-- Create bucket if it doesn't exist (idempotent)
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'offer-proofs',
+  'offer-proofs',
+  true, -- PUBLIC bucket so signed URLs work properly
+  5242880, -- 5MB in bytes
+  ARRAY['image/jpeg', 'image/png', 'image/webp']::text[]
+)
+ON CONFLICT (id) 
+DO UPDATE SET
+  file_size_limit = 5242880,
+  allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp']::text[],
+  public = true; -- PUBLIC for signed URLs
 
 -- Add comment
 COMMENT ON COLUMN storage.buckets.file_size_limit IS 'Maximum file size in bytes (5MB for offer-proofs)';
