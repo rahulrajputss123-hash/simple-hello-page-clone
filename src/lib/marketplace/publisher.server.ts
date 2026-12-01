@@ -370,6 +370,60 @@ export async function startCampaignImpl(
 
 /* --------------------------------------------------------------- submission */
 
+/* ------------------------------------------------------------------ types for upload URLs */
+
+export type ProofUploadUrl = {
+  path: string;
+  uploadUrl: string;
+  token: string;
+};
+
+export type ProofUploadUrlsResponse = {
+  uploadUrls: ProofUploadUrl[];
+};
+
+/**
+ * Request signed upload URLs for campaign proof images.
+ * Returns scoped URLs: {userId}/campaign/{campaignId}/{uuid}.webp
+ */
+export async function requestCampaignProofUploadUrlsImpl(
+  userId: string,
+  campaignId: string,
+  fileCount: number,
+): Promise<ProofUploadUrlsResponse> {
+  if (fileCount < 0 || fileCount > 5) {
+    throw new Error("File count must be between 0 and 5");
+  }
+  
+  // Allow zero files for text-only proof
+  if (fileCount === 0) {
+    return { uploadUrls: [] };
+  }
+
+  const urls: ProofUploadUrl[] = [];
+  
+  for (let i = 0; i < fileCount; i++) {
+    const uuid = crypto.randomUUID();
+    const path = `${userId}/campaign/${campaignId}/${uuid}.webp`;
+    
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const storage = (supabaseAdmin as any).storage;
+    const { data, error } = await storage.from("offer-proofs").createSignedUploadUrl(path);
+    
+    if (error || !data) {
+      throw new Error(error?.message ?? "Could not create upload URL.");
+    }
+    
+    urls.push({
+      path,
+      uploadUrl: data.signedUrl ?? data.signed_url ?? "",
+      token: data.token ?? "",
+    });
+  }
+  
+  return { uploadUrls: urls };
+}
+
 export const submitProofInput = z.object({
   clickId: z.string().uuid(),
   proofPaths: z.array(z.string().min(1)).min(0).max(5), // Private storage object paths (0+ for text-only proof)
@@ -379,15 +433,12 @@ export const submitProofInput = z.object({
 export type SubmitProofInput = z.infer<typeof submitProofInput>;
 
 /**
- * Combined submission input: submits proof and starts click if needed.
+ * Combined submission input: submits proof with pre-uploaded file paths.
+ * Files are uploaded client-side to signed URLs, then paths are submitted here.
  */
 export const submitProofForCampaignInput = z.object({
   campaignId: z.string().uuid(),
-  files: z.array(z.object({
-    name: z.string().max(200),
-    type: z.string().max(100),
-    base64: z.string().max(7_000_000), // ~5MB base64 encoded
-  })).max(5),
+  proofPaths: z.array(z.string().min(1)).min(0).max(5), // Pre-uploaded storage paths (0+ for text-only)
   fieldValues: z.record(z.string()).optional(),
   userNote: z.string().max(500).optional(),
 });
@@ -428,26 +479,76 @@ export async function submitProofImpl(
 }
 
 /**
- * Unified proof submission: starts click if needed, uploads files, then submits proof.
- * This is the earner-facing function that handles the complete flow.
+ * Unified proof submission: validates paths, starts click if needed, then submits proof.
+ * Files must be pre-uploaded to signed URLs; this function validates path ownership.
  */
 export async function submitProofForCampaignImpl(
   userId: string,
   input: SubmitProofForCampaignInput,
 ): Promise<{ submissionId: string }> {
-  // 0. Fetch campaign to validate proof_mode
-  const { data: campaign, error: campaignError } = await mktDbPublisher
-    .from("campaigns")
-    .select("proof_mode, proof_min_images, proof_fields")
-    .eq("id", input.campaignId)
-    .single();
+  // 0. Validate path ownership: all paths must start with {userId}/campaign/{campaignId}/
+  const expectedPrefix = `${userId}/campaign/${input.campaignId}/`;
+  for (const path of input.proofPaths) {
+    if (!path.startsWith(expectedPrefix)) {
+      throw new SubmissionError(
+        "MKT_INVALID_PROOF",
+        "Invalid proof path. Files must be uploaded through the proper upload flow."
+      );
+    }
+  }
 
+  // 1. Run independent queries in parallel
+  const [campaignResult, clickResult] = await Promise.all([
+    // Fetch campaign to validate proof_mode
+    mktDbPublisher
+      .from("campaigns")
+      .select("proof_mode, proof_min_images, proof_fields")
+      .eq("id", input.campaignId)
+      .single(),
+    // Find existing active click
+    mktDbPublisher
+      .from("campaign_clicks")
+      .select("click_id")
+      .eq("campaign_id", input.campaignId)
+      .eq("user_id", userId)
+      .eq("status", "active")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  const { data: campaign, error: campaignError } = campaignResult;
   if (campaignError || !campaign) {
     throw new SubmissionError("MKT_NOT_AVAILABLE", "Campaign not found.");
   }
 
-  // Validate proof submission based on proof_mode
-  const hasImages = input.files.length > 0;
+  // 2. Verify uploaded files exist in storage
+  if (input.proofPaths.length > 0) {
+    const { data: fileList, error: listError } = await supabaseAdmin.storage
+      .from("offer-proofs")
+      .list(expectedPrefix.replace(/\/$/, ""), {
+        limit: 100,
+        sortBy: { column: "created_at", order: "desc" },
+      });
+
+    if (listError) {
+      throw new Error(`Failed to verify uploaded files: ${listError.message}`);
+    }
+
+    const existingFiles = new Set(fileList?.map(f => `${expectedPrefix}${f.name}`) || []);
+    
+    for (const path of input.proofPaths) {
+      if (!existingFiles.has(path)) {
+        throw new SubmissionError(
+          "MKT_INVALID_PROOF",
+          `Proof file not found: ${path.split('/').pop()}. Please upload files before submitting.`
+        );
+      }
+    }
+  }
+
+  // 3. Validate proof submission based on proof_mode
+  const hasImages = input.proofPaths.length > 0;
   const proofFields = (campaign.proof_fields || []) as Array<{ key: string; required: boolean }>;
   const hasFieldValues = proofFields.some(field => {
     const value = input.fieldValues?.[field.key];
@@ -458,7 +559,6 @@ export async function submitProofForCampaignImpl(
   const minImages = campaign.proof_min_images ?? 0;
 
   if (proofMode === "either") {
-    // Require at least one image OR at least one non-empty field value
     if (!hasImages && !hasFieldValues) {
       throw new SubmissionError(
         "MKT_INVALID_PROOF",
@@ -466,8 +566,7 @@ export async function submitProofForCampaignImpl(
       );
     }
   } else if (proofMode === "both") {
-    // Require both images AND all required fields
-    if (input.files.length < minImages) {
+    if (input.proofPaths.length < minImages) {
       throw new SubmissionError(
         "MKT_INVALID_PROOF",
         `Please upload at least ${minImages} image${minImages === 1 ? "" : "s"}.`
@@ -485,15 +584,13 @@ export async function submitProofForCampaignImpl(
       }
     }
   } else if (proofMode === "screenshot") {
-    // Require images only
-    if (input.files.length < minImages) {
+    if (input.proofPaths.length < minImages) {
       throw new SubmissionError(
         "MKT_INVALID_PROOF",
         `Please upload at least ${minImages} screenshot${minImages === 1 ? "" : "s"}.`
       );
     }
   } else if (proofMode === "text") {
-    // Require all required fields, no images needed
     for (const field of proofFields) {
       if (field.required) {
         const value = input.fieldValues?.[field.key];
@@ -506,18 +603,16 @@ export async function submitProofForCampaignImpl(
       }
     }
   } else if (proofMode === null) {
-    // Fallback to legacy heuristic validation for old campaigns without proof_mode
+    // Fallback to legacy heuristic validation
     const hasRequiredFields = proofFields.some(f => f.required);
     if (minImages >= 1 && !hasRequiredFields) {
-      // Legacy "screenshot" mode
-      if (input.files.length < minImages) {
+      if (input.proofPaths.length < minImages) {
         throw new SubmissionError(
           "MKT_INVALID_PROOF",
           `Please upload at least ${minImages} screenshot${minImages === 1 ? "" : "s"}.`
         );
       }
     } else if (minImages === 0 && proofFields.length > 0) {
-      // Legacy "text" mode
       for (const field of proofFields) {
         if (field.required) {
           const value = input.fieldValues?.[field.key];
@@ -530,8 +625,7 @@ export async function submitProofForCampaignImpl(
         }
       }
     } else {
-      // Legacy "both" mode
-      if (input.files.length < minImages) {
+      if (input.proofPaths.length < minImages) {
         throw new SubmissionError(
           "MKT_INVALID_PROOF",
           `Please upload at least ${minImages} image${minImages === 1 ? "" : "s"}.`
@@ -551,22 +645,13 @@ export async function submitProofForCampaignImpl(
     }
   }
 
-  // 1. Find existing active click or create one
-  const { data: existingClick } = await mktDbPublisher
-    .from("campaign_clicks")
-    .select("click_id")
-    .eq("campaign_id", input.campaignId)
-    .eq("user_id", userId)
-    .eq("status", "active")
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
+  // 4. Get or create click
   let clickId: string;
+  const { data: existingClick } = clickResult;
+  
   if (existingClick) {
     clickId = existingClick.click_id;
   } else {
-    // Start campaign to create click
     const request = getRequest();
     const userAgent =
       typeof navigator !== "undefined" ? navigator.userAgent : request?.headers.get("user-agent");
@@ -574,44 +659,10 @@ export async function submitProofForCampaignImpl(
     clickId = startResult.clickId;
   }
 
-  // 2. Upload files to offer-proofs bucket under {user_id}/campaign/{campaign_id}/{uuid}.ext
-  const proofPaths: string[] = [];
-  for (const file of input.files) {
-    if (!file) continue;
-    
-    // Validate file type (images only)
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      throw new Error(`Invalid file type: ${file.type}. Only JPEG, PNG, and WebP images are allowed.`);
-    }
-    
-    const ext = file.name.split(".").pop() || "jpg";
-    const uuid = crypto.randomUUID();
-    const path = `${userId}/campaign/${input.campaignId}/${uuid}.${ext}`;
-
-    // Decode base64 to Buffer
-    const buffer = Buffer.from(file.base64, 'base64');
-    
-    // Validate decoded size (max 5MB)
-    if (buffer.length > 5 * 1024 * 1024) {
-      throw new Error(`File "${file.name}" is too large. Maximum size is 5 MB.`);
-    }
-
-    const { error: uploadError } = await supabaseAdmin.storage
-      .from("offer-proofs")
-      .upload(path, buffer, {
-        contentType: file.type,
-        upsert: false,
-      });
-
-    if (uploadError) throw new Error(`Upload failed: ${uploadError.message}`);
-    proofPaths.push(path);
-  }
-
-  // 3. Submit proof with paths
+  // 5. Submit proof with validated paths
   return submitProofImpl(userId, {
     clickId,
-    proofPaths,
+    proofPaths: input.proofPaths,
     fieldValues: input.fieldValues,
     userNote: input.userNote,
   });

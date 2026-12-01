@@ -337,6 +337,19 @@ export const submitProofForCampaign = createServerFn({ method: "POST" })
     }
   }));
 
+export const requestCampaignProofUploadUrls = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      campaignId: z.string().uuid(),
+      fileCount: z.number().int().min(0).max(5),
+    }).parse(input),
+  )
+  .handler(withServerTiming("requestCampaignProofUploadUrls", async ({ data, context }) => {
+    const { requestCampaignProofUploadUrlsImpl } = await import("./marketplace/publisher.server");
+    return requestCampaignProofUploadUrlsImpl(context.userId, data.campaignId, data.fileCount);
+  }));
+
 export const appealSubmission = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(async (input: unknown) => {

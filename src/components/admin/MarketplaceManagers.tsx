@@ -254,7 +254,20 @@ export function ProofReviews() {
           <Skeleton className="h-32 rounded-2xl" />
         </div>
       ) : proofs.isError ? (
-        <p className="surface-card mt-3 p-4 text-sm text-destructive">Couldn't load proofs.</p>
+        <div className="surface-card mt-3 p-4">
+          <p className="text-sm text-destructive mb-3">
+            {proofs.error instanceof Error 
+              ? proofs.error.message.replace(/^Error: /, "")
+              : "Couldn't load proofs."}
+          </p>
+          <Button 
+            size="sm" 
+            variant="outline" 
+            onClick={() => proofs.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
       ) : proofs.data.length === 0 ? (
         <p className="surface-card mt-3 p-4 text-center text-sm text-muted-foreground">
           No proofs pending review.
@@ -264,19 +277,36 @@ export function ProofReviews() {
           {proofs.data.map((p) => (
             <li key={p.id} className="surface-card p-4">
               <div className="flex gap-3">
-                {p.proofPaths && p.proofPaths.length > 0 ? (
-                  <img
-                    src={p.proofPaths[0]}
-                    alt="Proof screenshot"
-                    className="h-28 w-20 shrink-0 rounded-xl border border-border object-cover"
-                  />
-                ) : (
-                  <span
-                    aria-label="No screenshot uploaded"
-                    className="grid h-28 w-20 shrink-0 place-items-center rounded-xl border border-dashed border-border bg-background-alt text-muted-foreground"
-                  >
-                    <ImageIcon className="size-6" />
-                  </span>
+                {/* Proof screenshots with signed URLs - only show if proofUrls exist */}
+                {p.proofUrls && p.proofUrls.length > 0 && (
+                  <div className="flex shrink-0 flex-col gap-2">
+                    {p.proofUrls.map((proof, idx) => (
+                      <div key={idx} className="relative">
+                        {proof.url ? (
+                          <a
+                            href={proof.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block"
+                          >
+                            <img
+                              src={proof.url}
+                              alt={`Proof screenshot ${idx + 1}`}
+                              className="h-32 w-auto max-w-[200px] rounded-xl border border-border object-contain hover:opacity-80 transition-opacity"
+                              title="Click to view full size"
+                            />
+                          </a>
+                        ) : (
+                          <div className="grid h-32 w-32 place-items-center rounded-xl border border-dashed border-destructive bg-destructive/5 text-destructive">
+                            <div className="text-center px-2">
+                              <ImageIcon className="size-6 mx-auto mb-1 opacity-50" />
+                              <p className="text-[10px] font-semibold">Proof file missing</p>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{p.campaignTitle}</p>

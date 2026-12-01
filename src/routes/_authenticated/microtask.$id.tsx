@@ -15,7 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { BackLink, VerificationBadge } from "@/components/marketplace/Preview";
 import { useAuth } from "@/lib/auth";
 import { formatMoney } from "@/lib/coinquest";
-import { listActiveCampaigns, recordClick, submitProofForCampaign } from "@/lib/marketplace.functions";
+import { listActiveCampaigns, recordClick, submitProofForCampaign, requestCampaignProofUploadUrls } from "@/lib/marketplace.functions";
+import { resizeAndConvertToWebP } from "@/lib/image-resize";
 import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated/microtask/$id")({
@@ -69,21 +70,7 @@ function MicrotaskDetailPage() {
   const [notes, setNotes] = useState("");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  // Helper to convert File to base64
-  const fileToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = () => {
-        const result = reader.result as string;
-        // Remove data:image/jpeg;base64, prefix
-        const base64 = result.split(',')[1];
-        resolve(base64);
-      };
-      reader.onerror = error => reject(error);
-    });
-  };
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
 
   const clickMutation = useMutation({
     mutationFn: () =>
@@ -130,61 +117,125 @@ function MicrotaskDetailPage() {
     },
   });
 
+  const uploadUrlsFn = useServerFn(requestCampaignProofUploadUrls);
+
   const proofMutation = useMutation({
     mutationFn: async () => {
-      if (!session?.user.id) throw new Error("Please sign in to submit proof.");
+      try {
+        if (!session?.user.id) throw new Error("Please sign in to submit proof.");
 
-      const c = campaigns.data?.find((campaign) => campaign.id === id);
-      if (!c) throw new Error("Task not found.");
+        const c = campaigns.data?.find((campaign) => campaign.id === id);
+        if (!c) throw new Error("Task not found.");
 
-      // Convert files to base64
-      const filesData = await Promise.all(
-        files.map(async (file) => ({
-          name: file.name,
-          type: file.type,
-          base64: await fileToBase64(file),
-        }))
-      );
+        let proofPaths: string[] = [];
 
-      return submitProofFn({
-        data: {
-          campaignId: id,
-          files: filesData,
-          fieldValues,
-          userNote: notes,
-        },
-      });
+        // Skip upload step if no files (text-only proof)
+        if (files.length > 0) {
+          // Request signed upload URLs
+          setUploadProgress(`Preparing upload...`);
+          const response = await uploadUrlsFn({
+            data: {
+              campaignId: id,
+              fileCount: files.length,
+            },
+          });
+
+          if (!response || !response.uploadUrls || !Array.isArray(response.uploadUrls)) {
+            throw new Error("Failed to get upload URLs from server");
+          }
+
+          // Upload files in parallel
+          const uploadPromises = files.map(async (file, index) => {
+            const urlData = response.uploadUrls[index];
+            if (!urlData || !urlData.uploadUrl || !urlData.path) {
+              throw new Error(`Invalid upload URL data for file ${index + 1}`);
+            }
+
+            const { uploadUrl, path } = urlData;
+            
+            setUploadProgress(`Uploading ${index + 1}/${files.length}`);
+            
+            const uploadResponse = await fetch(uploadUrl, {
+              method: "PUT",
+              body: file,
+              headers: {
+                "Content-Type": file.type,
+              },
+            });
+
+            if (!uploadResponse.ok) {
+              throw new Error(`Failed to upload ${file.name}`);
+            }
+
+            return path;
+          });
+
+          proofPaths = await Promise.all(uploadPromises);
+        }
+
+        // Submit proof with paths (empty array for text-only)
+        setUploadProgress("Submitting...");
+        return submitProofFn({
+          data: {
+            campaignId: id,
+            proofPaths,
+            fieldValues,
+            userNote: notes,
+          },
+        });
+      } catch (err) {
+        console.error("Proof submission error:", err);
+        // Re-throw to let onError handle it
+        throw err;
+      }
     },
     onSuccess: () => {
+      setUploadProgress(null);
       toast.success("Proof submitted! We'll review it soon.");
       navigate({ to: "/my-submissions" });
     },
     onError: (err) => {
+      setUploadProgress(null);
       const msg = err instanceof Error ? err.message : "Could not submit proof";
       
-      // Extract detail from MKT_INVALID_PROOF errors
-      const detailMatch = msg.match(/DETAIL:\s*(.+?)(?:\n|$)/i) || msg.match(/detail[=: ]+(.+?)(?:\n|$)/i);
-      const detail = detailMatch?.[1]?.trim();
+      // Map technical errors to friendly messages
+      let description = msg;
       
-      const description = msg.includes("MKT_NO_SLOTS")
-        ? "This task is full. All slots have been taken."
-        : msg.includes("MKT_ALREADY_DONE")
-          ? "You already completed this task."
-          : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "country"
-            ? "This campaign is not available in your country."
-            : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "device"
-              ? "This campaign does not support your device."
-              : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "age"
-                ? "You are not eligible for this campaign's age requirements."
-                : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "linked"
-                  ? "You are not eligible because of an account link."
-                  : msg.includes("MKT_NOT_AVAILABLE")
-                    ? "This campaign is no longer available."
-                    : msg.includes("MKT_INVALID_PROOF") && detail
-                      ? detail // Show the DETAIL message directly
-                      : msg.includes("MKT_INVALID_PROOF")
-                        ? msg.replace(/^[A-Z_]+: /, "")
-                        : msg;
+      // Network/upload errors
+      if (msg.includes("Failed to upload") || msg.includes("Failed to fetch")) {
+        description = "Upload failed. Please check your internet connection and try again.";
+      } else if (msg.includes("Invalid upload URL") || msg.includes("Failed to get upload URLs")) {
+        description = "Something went wrong preparing the upload. Please try again.";
+      }
+      // Zod validation errors - map to friendly messages
+      else if (msg.includes("Expected") || msg.includes("Required") || msg.includes("Invalid")) {
+        description = "Please check that you've filled in all required fields correctly.";
+      }
+      // Extract detail from MKT errors
+      else {
+        const detailMatch = msg.match(/DETAIL:\s*(.+?)(?:\n|$)/i) || msg.match(/detail[=: ]+(.+?)(?:\n|$)/i);
+        const detail = detailMatch?.[1]?.trim();
+        
+        if (msg.includes("MKT_NO_SLOTS")) {
+          description = "This task is full. All slots have been taken.";
+        } else if (msg.includes("MKT_ALREADY_DONE")) {
+          description = "You already completed this task.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "country") {
+          description = "This campaign is not available in your country.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "device") {
+          description = "This campaign does not support your device.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "age") {
+          description = "You are not eligible for this campaign's age requirements.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "linked") {
+          description = "You are not eligible because of an account link.";
+        } else if (msg.includes("MKT_NOT_AVAILABLE")) {
+          description = "This campaign is no longer available.";
+        } else if (msg.includes("MKT_INVALID_PROOF") && detail) {
+          description = detail; // Show the DETAIL message directly
+        } else if (msg.includes("MKT_INVALID_PROOF")) {
+          description = msg.replace(/^[A-Z_]+: /, "");
+        }
+      }
       
       setErrorMessage(description);
       toast.error("Couldn't submit proof", { description });
@@ -415,7 +466,7 @@ function MicrotaskDetailPage() {
                   accept="image/jpeg,image/png,image/webp"
                   multiple={maxImages > 1}
                   className="sr-only"
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const selected = Array.from(e.target.files ?? []);
                     const maxSize = 5 * 1024 * 1024; // 5MB
                     
@@ -443,10 +494,22 @@ function MicrotaskDetailPage() {
                       setErrorMessage(`Maximum ${maxImages} images allowed.`);
                     }
                     
-                    setFiles(valid);
-                    setPreview(valid[0] ? URL.createObjectURL(valid[0]) : null);
-                    if (valid.length > 0) {
-                      setErrorMessage(null);
+                    // Compress images
+                    setUploadProgress(`Compressing ${valid.length} image${valid.length > 1 ? 's' : ''}...`);
+                    try {
+                      const compressed = await Promise.all(
+                        valid.map(file => resizeAndConvertToWebP(file, 1600, 0.8))
+                      );
+                      
+                      setFiles(compressed);
+                      setPreview(compressed[0] ? URL.createObjectURL(compressed[0]) : null);
+                      if (compressed.length > 0) {
+                        setErrorMessage(null);
+                      }
+                      setUploadProgress(null);
+                    } catch (error) {
+                      setErrorMessage("Failed to compress images. Please try again.");
+                      setUploadProgress(null);
                     }
                   }}
                 />
@@ -498,10 +561,10 @@ function MicrotaskDetailPage() {
               variant="gold"
               size="lg"
               className="w-full"
-              disabled={proofMutation.isPending}
+              disabled={proofMutation.isPending || uploadProgress !== null}
               data-testid="proof-submit"
             >
-              {proofMutation.isPending ? "Submitting..." : "Submit proof"}
+              {uploadProgress || (proofMutation.isPending ? "Submitting..." : "Submit proof")}
             </Button>
             
             <p className="text-xs text-center text-muted-foreground">
