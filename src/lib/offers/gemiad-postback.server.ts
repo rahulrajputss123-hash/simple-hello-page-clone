@@ -213,7 +213,7 @@ export async function processGemiAdPostback(
   // 7. Find offer by external_offer_id and provider
   const offerQuery = await supabaseAdmin
     .from("offers")
-    .select("id, title, reward_amount, is_active, provider_id, offer_providers!inner(slug)")
+    .select("id, title, reward_amount, network_payout, revenue_share, raw_offer_data, is_active, provider_id, offer_providers!inner(slug)")
     .eq("external_offer_id", externalOfferId)
     .eq("offer_providers.slug", "gemiad")
     .maybeSingle();
@@ -251,12 +251,73 @@ export async function processGemiAdPostback(
     return { ok: false, status: "rejected", reason: "user_not_found" };
   }
 
-  // 9. Check for duplicate using (provider_slug='gemiad', external_lead_id=txid)
+  // 9. Determine if multi-event offer
+  const rawOfferData = offer.raw_offer_data || {};
+  const events = Array.isArray(rawOfferData.events) ? rawOfferData.events : [];
+  const isMultiEvent = events.length > 1;
+  
+  // 9a. Calculate reward based on postback payout for multi-event or low-payout cases
+  const networkPayout = Number(offer.network_payout) || 0;
+  const postbackPayoutUsd = payoutAmount;
+  const shouldUsePostbackPayout = isMultiEvent || (postbackPayoutUsd < networkPayout * 0.5);
+  
+  let reward: number;
+  let creditReason: string;
+  
+  if (shouldUsePostbackPayout) {
+    // Use postback payout with user revenue share
+    const revenueShare = Number(offer.revenue_share) || (networkPayout > 0 ? offer.reward_amount / networkPayout : 0.8);
+    const calculatedReward = Math.round(postbackPayoutUsd * revenueShare * 1000000) / 1000000; // 6 decimals
+    const maxReward = Number(offer.reward_amount);
+    reward = Math.min(calculatedReward, maxReward);
+    
+    creditReason = isMultiEvent 
+      ? `event_payout (multi-event: ${events.length} events)` 
+      : `event_payout (postback ${postbackPayoutUsd} < 50% of network ${networkPayout})`;
+      
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "info",
+      source: "gemiad_feed_postback",
+      userId,
+      message: `Using postback payout for ${isMultiEvent ? 'multi-event' : 'low-payout'} offer`,
+      context: {
+        offerId: offer.id,
+        externalOfferId,
+        txid,
+        eventId: eventId || null,
+        eventName: eventName || null,
+        postbackPayout: postbackPayoutUsd,
+        networkPayout,
+        revenueShare,
+        calculatedReward,
+        maxReward,
+        creditedAmount: reward,
+        reason: creditReason,
+        isMultiEvent,
+        eventCount: events.length,
+      },
+    });
+  } else {
+    // Single-event or normal offer: use database reward_amount
+    reward = Number(offer.reward_amount);
+    creditReason = "offer_reward_amount";
+  }
+  
+  // 9b. Apply $20 cap - amounts above this go to manual review
+  const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 20.0;
+  const requiresManualReview = reward > AUTO_CREDIT_CAP;
+
+  // 10. Check for duplicate - include event in dedup key for multi-event offers
+  const dedupKey = isMultiEvent && eventId 
+    ? `${txid}:${eventId}` 
+    : txid;
+    
   const existingClaim = await supabaseAdmin
     .from("offer_claims")
     .select("id, status")
     .eq("provider_slug", "gemiad")
-    .eq("external_lead_id", txid)
+    .eq("external_lead_id", dedupKey)
     .maybeSingle();
 
   if (existingClaim.data) {
@@ -271,9 +332,10 @@ export async function processGemiAdPostback(
         offerId: offer.id,
         externalOfferId,
         offerName,
-        eventId,
-        eventName,
+        eventId: eventId || null,
+        eventName: eventName || null,
         txid,
+        dedupKey,
         userIp,
         sourceIp,
       },
@@ -281,8 +343,8 @@ export async function processGemiAdPostback(
     return { ok: true, status: "duplicate", reason: "duplicate", claimId: existingClaim.data.id };
   }
 
-  // 10. Insert pending claim with dedup fields
-  const reward = Number(offer.reward_amount);
+  // 11. Insert pending claim with dedup fields
+  // 11. Insert pending claim with dedup fields
   const claimInsert = await supabaseAdmin
     .from("offer_claims")
     .insert({
@@ -291,7 +353,8 @@ export async function processGemiAdPostback(
       reward_amount: reward,
       status: "pending",
       provider_slug: "gemiad",
-      external_lead_id: txid,
+      external_lead_id: dedupKey,
+      postback_payout: postbackPayoutUsd,
     } as never)
     .select("id")
     .maybeSingle();
@@ -301,12 +364,43 @@ export async function processGemiAdPostback(
     return { ok: true, status: "duplicate", reason: "duplicate" };
   }
 
-  // 11. Settle claim and credit wallet atomically
+  // 12. If amount exceeds cap, leave pending for manual review
+  if (requiresManualReview) {
+    await logAutomation({
+      eventType: "wallet_credit",
+      status: "warning",
+      source: "gemiad_feed_postback",
+      userId,
+      referenceId: claimInsert.data.id,
+      message: `Claim $${reward.toFixed(2)} exceeds auto-credit cap ($${AUTO_CREDIT_CAP}), pending manual review`,
+      context: {
+        offerId: offer.id,
+        externalOfferId,
+        offerName,
+        eventId: eventId || null,
+        eventName: eventName || null,
+        txid,
+        dedupKey,
+        postbackPayout: postbackPayoutUsd,
+        creditedAmount: reward,
+        autoCreditCap: AUTO_CREDIT_CAP,
+        creditReason,
+        userIp,
+        sourceIp,
+        sub1,
+        sub2,
+      },
+    });
+    return { ok: true, status: "credited", reward, claimId: claimInsert.data.id };
+  }
+
+  // 13. Settle claim and credit wallet atomically
+  // 13. Settle claim and credit wallet atomically
   try {
     const settled = await settleOfferClaimRpc({
       claimId: claimInsert.data.id,
       decision: "approved",
-      note: "Auto-credited via GemiAd feed postback",
+      note: `Auto-credited via GemiAd feed postback (${creditReason})`,
       reward,
     });
 
@@ -326,10 +420,13 @@ export async function processGemiAdPostback(
         offerId: offer.id,
         externalOfferId,
         offerName,
-        eventId,
-        eventName,
+        eventId: eventId || null,
+        eventName: eventName || null,
         txid,
-        networkPayout: payoutAmount,
+        dedupKey,
+        postbackPayout: postbackPayoutUsd,
+        creditedAmount: reward,
+        creditReason,
         userIp,
         sourceIp,
         leftPendingForReview: true,
@@ -338,22 +435,25 @@ export async function processGemiAdPostback(
     return { ok: false, status: "rejected", reason: "wallet_credit_failed" };
   }
 
-  // 12. Log success
+  // 14. Log success
   await logAutomation({
     eventType: "wallet_credit",
     status: "success",
     source: "gemiad_feed_postback",
     userId,
     referenceId: claimInsert.data.id,
-    message: `Credited $${reward.toFixed(2)} for offer ${offer.title}`,
+    message: `Credited $${reward.toFixed(2)} for offer ${offer.title} (${creditReason})`,
     context: {
       offerId: offer.id,
       externalOfferId,
       offerName,
-      eventId,
-      eventName,
+      eventId: eventId || null,
+      eventName: eventName || null,
       txid,
-      networkPayout: payoutAmount,
+      dedupKey,
+      postbackPayout: postbackPayoutUsd,
+      creditedAmount: reward,
+      creditReason,
       rewardParam: rewardStr,
       userIp,
       sourceIp,
@@ -362,7 +462,7 @@ export async function processGemiAdPostback(
     },
   });
 
-  // 13. Pay referral milestone (non-fatal)
+  // 15. Pay referral milestone (non-fatal)
   try {
     await payReferralMilestone(userId, "earning", "Referral: friend's first earning");
   } catch {
