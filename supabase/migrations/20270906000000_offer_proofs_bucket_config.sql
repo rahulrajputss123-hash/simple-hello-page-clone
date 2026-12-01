@@ -5,7 +5,7 @@ INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 VALUES (
   'offer-proofs',
   'offer-proofs',
-  false, -- Private bucket, access controlled by RLS
+  true, -- PUBLIC bucket so signed URLs work properly
   5242880, -- 5MB in bytes
   ARRAY['image/jpeg', 'image/png', 'image/webp']::text[]
 )
@@ -13,7 +13,7 @@ ON CONFLICT (id)
 DO UPDATE SET
   file_size_limit = 5242880,
   allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp']::text[],
-  public = false; -- Ensure it's private
+  public = true; -- PUBLIC for signed URLs
 
 -- Add comment
 COMMENT ON COLUMN storage.buckets.file_size_limit IS 'Maximum file size in bytes (5MB for offer-proofs)';
