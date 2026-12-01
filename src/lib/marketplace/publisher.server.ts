@@ -370,6 +370,18 @@ export async function startCampaignImpl(
 
 /* --------------------------------------------------------------- submission */
 
+/* ------------------------------------------------------------------ types for upload URLs */
+
+export type ProofUploadUrl = {
+  path: string;
+  uploadUrl: string;
+  token: string;
+};
+
+export type ProofUploadUrlsResponse = {
+  uploadUrls: ProofUploadUrl[];
+};
+
 /**
  * Request signed upload URLs for campaign proof images.
  * Returns scoped URLs: {userId}/campaign/{campaignId}/{uuid}.webp
@@ -378,12 +390,17 @@ export async function requestCampaignProofUploadUrlsImpl(
   userId: string,
   campaignId: string,
   fileCount: number,
-): Promise<Array<{ path: string; uploadUrl: string; token: string }>> {
-  if (fileCount < 1 || fileCount > 5) {
-    throw new Error("File count must be between 1 and 5");
+): Promise<ProofUploadUrlsResponse> {
+  if (fileCount < 0 || fileCount > 5) {
+    throw new Error("File count must be between 0 and 5");
+  }
+  
+  // Allow zero files for text-only proof
+  if (fileCount === 0) {
+    return { uploadUrls: [] };
   }
 
-  const urls: Array<{ path: string; uploadUrl: string; token: string }> = [];
+  const urls: ProofUploadUrl[] = [];
   
   for (let i = 0; i < fileCount; i++) {
     const uuid = crypto.randomUUID();
@@ -404,7 +421,7 @@ export async function requestCampaignProofUploadUrlsImpl(
     });
   }
   
-  return urls;
+  return { uploadUrls: urls };
 }
 
 export const submitProofInput = z.object({
@@ -421,7 +438,7 @@ export type SubmitProofInput = z.infer<typeof submitProofInput>;
  */
 export const submitProofForCampaignInput = z.object({
   campaignId: z.string().uuid(),
-  proofPaths: z.array(z.string().min(1)).max(5), // Pre-uploaded storage paths
+  proofPaths: z.array(z.string().min(1)).min(0).max(5), // Pre-uploaded storage paths (0+ for text-only)
   fieldValues: z.record(z.string()).optional(),
   userNote: z.string().max(500).optional(),
 });

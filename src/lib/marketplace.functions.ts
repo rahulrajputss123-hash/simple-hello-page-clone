@@ -342,7 +342,7 @@ export const requestCampaignProofUploadUrls = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) =>
     z.object({
       campaignId: z.string().uuid(),
-      fileCount: z.number().int().min(1).max(5),
+      fileCount: z.number().int().min(0).max(5),
     }).parse(input),
   )
   .handler(withServerTiming("requestCampaignProofUploadUrls", async ({ data, context }) => {

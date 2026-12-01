@@ -121,53 +121,73 @@ function MicrotaskDetailPage() {
 
   const proofMutation = useMutation({
     mutationFn: async () => {
-      if (!session?.user.id) throw new Error("Please sign in to submit proof.");
+      try {
+        if (!session?.user.id) throw new Error("Please sign in to submit proof.");
 
-      const c = campaigns.data?.find((campaign) => campaign.id === id);
-      if (!c) throw new Error("Task not found.");
+        const c = campaigns.data?.find((campaign) => campaign.id === id);
+        if (!c) throw new Error("Task not found.");
 
-      // Request signed upload URLs
-      setUploadProgress(`Preparing upload...`);
-      const { uploadUrls } = await uploadUrlsFn({
-        data: {
-          campaignId: id,
-          fileCount: files.length,
-        },
-      });
+        let proofPaths: string[] = [];
 
-      // Upload files in parallel
-      const uploadPromises = files.map(async (file, index) => {
-        const { uploadUrl, path } = uploadUrls[index];
-        
-        setUploadProgress(`Uploading ${index + 1}/${files.length}`);
-        
-        const response = await fetch(uploadUrl, {
-          method: "PUT",
-          body: file,
-          headers: {
-            "Content-Type": file.type,
-          },
-        });
+        // Skip upload step if no files (text-only proof)
+        if (files.length > 0) {
+          // Request signed upload URLs
+          setUploadProgress(`Preparing upload...`);
+          const response = await uploadUrlsFn({
+            data: {
+              campaignId: id,
+              fileCount: files.length,
+            },
+          });
 
-        if (!response.ok) {
-          throw new Error(`Failed to upload ${file.name}`);
+          if (!response || !response.uploadUrls || !Array.isArray(response.uploadUrls)) {
+            throw new Error("Failed to get upload URLs from server");
+          }
+
+          // Upload files in parallel
+          const uploadPromises = files.map(async (file, index) => {
+            const urlData = response.uploadUrls[index];
+            if (!urlData || !urlData.uploadUrl || !urlData.path) {
+              throw new Error(`Invalid upload URL data for file ${index + 1}`);
+            }
+
+            const { uploadUrl, path } = urlData;
+            
+            setUploadProgress(`Uploading ${index + 1}/${files.length}`);
+            
+            const uploadResponse = await fetch(uploadUrl, {
+              method: "PUT",
+              body: file,
+              headers: {
+                "Content-Type": file.type,
+              },
+            });
+
+            if (!uploadResponse.ok) {
+              throw new Error(`Failed to upload ${file.name}`);
+            }
+
+            return path;
+          });
+
+          proofPaths = await Promise.all(uploadPromises);
         }
 
-        return path;
-      });
-
-      const proofPaths = await Promise.all(uploadPromises);
-
-      // Submit proof with paths only
-      setUploadProgress("Submitting...");
-      return submitProofFn({
-        data: {
-          campaignId: id,
-          proofPaths,
-          fieldValues,
-          userNote: notes,
-        },
-      });
+        // Submit proof with paths (empty array for text-only)
+        setUploadProgress("Submitting...");
+        return submitProofFn({
+          data: {
+            campaignId: id,
+            proofPaths,
+            fieldValues,
+            userNote: notes,
+          },
+        });
+      } catch (err) {
+        console.error("Proof submission error:", err);
+        // Re-throw to let onError handle it
+        throw err;
+      }
     },
     onSuccess: () => {
       setUploadProgress(null);
@@ -178,29 +198,44 @@ function MicrotaskDetailPage() {
       setUploadProgress(null);
       const msg = err instanceof Error ? err.message : "Could not submit proof";
       
-      // Extract detail from MKT_INVALID_PROOF errors
-      const detailMatch = msg.match(/DETAIL:\s*(.+?)(?:\n|$)/i) || msg.match(/detail[=: ]+(.+?)(?:\n|$)/i);
-      const detail = detailMatch?.[1]?.trim();
+      // Map technical errors to friendly messages
+      let description = msg;
       
-      const description = msg.includes("MKT_NO_SLOTS")
-        ? "This task is full. All slots have been taken."
-        : msg.includes("MKT_ALREADY_DONE")
-          ? "You already completed this task."
-          : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "country"
-            ? "This campaign is not available in your country."
-            : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "device"
-              ? "This campaign does not support your device."
-              : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "age"
-                ? "You are not eligible for this campaign's age requirements."
-                : msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "linked"
-                  ? "You are not eligible because of an account link."
-                  : msg.includes("MKT_NOT_AVAILABLE")
-                    ? "This campaign is no longer available."
-                    : msg.includes("MKT_INVALID_PROOF") && detail
-                      ? detail // Show the DETAIL message directly
-                      : msg.includes("MKT_INVALID_PROOF")
-                        ? msg.replace(/^[A-Z_]+: /, "")
-                        : msg;
+      // Network/upload errors
+      if (msg.includes("Failed to upload") || msg.includes("Failed to fetch")) {
+        description = "Upload failed. Please check your internet connection and try again.";
+      } else if (msg.includes("Invalid upload URL") || msg.includes("Failed to get upload URLs")) {
+        description = "Something went wrong preparing the upload. Please try again.";
+      }
+      // Zod validation errors - map to friendly messages
+      else if (msg.includes("Expected") || msg.includes("Required") || msg.includes("Invalid")) {
+        description = "Please check that you've filled in all required fields correctly.";
+      }
+      // Extract detail from MKT errors
+      else {
+        const detailMatch = msg.match(/DETAIL:\s*(.+?)(?:\n|$)/i) || msg.match(/detail[=: ]+(.+?)(?:\n|$)/i);
+        const detail = detailMatch?.[1]?.trim();
+        
+        if (msg.includes("MKT_NO_SLOTS")) {
+          description = "This task is full. All slots have been taken.";
+        } else if (msg.includes("MKT_ALREADY_DONE")) {
+          description = "You already completed this task.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "country") {
+          description = "This campaign is not available in your country.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "device") {
+          description = "This campaign does not support your device.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "age") {
+          description = "You are not eligible for this campaign's age requirements.";
+        } else if (msg.includes("MKT_NOT_ELIGIBLE") && detail?.toLowerCase() === "linked") {
+          description = "You are not eligible because of an account link.";
+        } else if (msg.includes("MKT_NOT_AVAILABLE")) {
+          description = "This campaign is no longer available.";
+        } else if (msg.includes("MKT_INVALID_PROOF") && detail) {
+          description = detail; // Show the DETAIL message directly
+        } else if (msg.includes("MKT_INVALID_PROOF")) {
+          description = msg.replace(/^[A-Z_]+: /, "");
+        }
+      }
       
       setErrorMessage(description);
       toast.error("Couldn't submit proof", { description });
