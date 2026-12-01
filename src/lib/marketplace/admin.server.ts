@@ -215,12 +215,15 @@ export async function listPendingProofsImpl(): Promise<AdminProofView[]> {
     // Only call createSignedUrls if we have paths (never with empty array)
     if (allPaths.length > 0) {
       try {
+        console.log(`[Admin Proofs] Generating signed URLs for ${allPaths.length} paths`);
+        
         const { data: signedUrls, error: signError } = await supabaseAdmin.storage
           .from("offer-proofs")
           .createSignedUrls(allPaths, 3600);
 
         if (signError) {
           console.error("Failed to create signed URLs:", signError);
+          console.error("Error details:", JSON.stringify(signError, null, 2));
           // Don't fail the whole list - set all to null
           for (const path of allPaths) {
             pathToUrlMap.set(path, null);
@@ -234,15 +237,20 @@ export async function listPendingProofsImpl(): Promise<AdminProofView[]> {
             
             // If there's an error for this specific file, set url to null
             if (urlData?.error) {
+              console.log(`[Admin Proofs] File error for ${path}:`, urlData.error);
               pathToUrlMap.set(path, null);
             } else {
               pathToUrlMap.set(path, urlData?.signedUrl ?? null);
             }
           }
+          
+          const successCount = signedUrls.filter(u => u.signedUrl && !u.error).length;
+          console.log(`[Admin Proofs] Successfully generated ${successCount}/${allPaths.length} signed URLs`);
         }
       } catch (signError) {
         // Catch any unexpected errors during signing
         console.error("Unexpected error creating signed URLs:", signError);
+        console.error("Stack:", signError instanceof Error ? signError.stack : "No stack");
         // Set all paths to null instead of failing
         for (const path of allPaths) {
           pathToUrlMap.set(path, null);
