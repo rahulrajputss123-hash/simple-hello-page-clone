@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { type CampaignRow, type UntypedClient, MktRpcError, mktDb, mktRpc, num } from "./db.server";
 import type { CampaignSubmissionRow, SubmissionStatus } from "./publisher.server";
 
