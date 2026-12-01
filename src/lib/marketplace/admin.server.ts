@@ -50,6 +50,7 @@ export type AdminProofView = {
   proofPaths: string[]; // Raw storage paths
   proofUrls: Array<{ url: string | null; path: string }>; // Signed URLs (null if file missing)
   userNote: string | null;
+  fieldValues: Record<string, string>; // Custom field values for text-only proofs
   status: SubmissionStatus;
   rejectionReason: string | null;
   appealText: string | null;
@@ -169,80 +170,122 @@ export async function listPendingCampaignsImpl(): Promise<AdminCampaignView[]> {
  * Lists proof submissions pending admin review (status = pending or appealed).
  */
 export async function listPendingProofsImpl(): Promise<AdminProofView[]> {
-  // Fetch submissions first
-  const { data, error } = await mktDbAdmin
-    .from("campaign_submissions")
-    .select("*, campaigns(name)")
-    .in("status", ["pending", "appealed"])
-    .order("created_at", { ascending: false });
+  try {
+    // Fetch submissions first
+    const { data, error } = await mktDbAdmin
+      .from("campaign_submissions")
+      .select("*, campaigns(name)")
+      .in("status", ["pending", "appealed"])
+      .order("created_at", { ascending: false });
 
-  if (error) throw new Error(`campaign_submissions: ${error.message}`);
+    if (error) throw new Error(`campaign_submissions: ${error.message}`);
 
-  if (!data || data.length === 0) return [];
+    if (!data || data.length === 0) return [];
 
-  // Fetch profiles for user_ids
-  const userIds = [...new Set(data.map((s) => s.user_id))];
-  const { data: profiles, error: profileError } = await mktDbAdmin
-    .from("profiles")
-    .select("id, name")
-    .in("id", userIds);
+    // Fetch profiles for user_ids
+    const userIds = [...new Set(data.map((s) => s.user_id))];
+    const { data: profiles, error: profileError } = await mktDbAdmin
+      .from("profiles")
+      .select("id, name")
+      .in("id", userIds);
 
-  if (profileError) throw new Error(`profiles: ${profileError.message}`);
+    if (profileError) throw new Error(`profiles: ${profileError.message}`);
 
-  const profileMap = new Map((profiles ?? []).map((p) => [p.id, p]));
+    const profileMap = new Map((profiles ?? []).map((p) => [p.id, p]));
 
-  // Collect all proof paths for batch signed URL generation
-  const allPaths: string[] = [];
-  const pathToSubmissionMap = new Map<string, string>(); // path -> submission_id
-  
-  for (const submission of data) {
-    if (Array.isArray(submission.proof_paths)) {
-      for (const path of submission.proof_paths) {
-        allPaths.push(path);
-        pathToSubmissionMap.set(path, submission.id);
+    // Collect all proof paths for batch signed URL generation
+    // Deduplicate paths across all submissions
+    const allPathsSet = new Set<string>();
+    
+    for (const submission of data) {
+      // Treat null/undefined/empty object as empty array
+      const paths = Array.isArray(submission.proof_paths) ? submission.proof_paths : [];
+      for (const path of paths) {
+        if (path && typeof path === 'string') {
+          allPathsSet.add(path);
+        }
       }
     }
-  }
 
-  // Generate signed URLs in ONE batch (1 hour expiry)
-  const { data: signedUrls, error: signError } = await supabaseAdmin.storage
-    .from("offer-proofs")
-    .createSignedUrls(allPaths, 3600);
+    const allPaths = Array.from(allPathsSet);
 
-  if (signError) {
-    console.error("Failed to create signed URLs:", signError);
-  }
+    // Build a map of path -> signed URL (null if file missing or error)
+    const pathToUrlMap = new Map<string, string | null>();
 
-  // Build a map of path -> signed URL (null if file missing)
-  const pathToUrlMap = new Map<string, string | null>();
-  if (signedUrls) {
-    for (let i = 0; i < allPaths.length; i++) {
-      const path = allPaths[i];
-      const urlData = signedUrls[i];
-      pathToUrlMap.set(path, urlData?.signedUrl ?? null);
+    // Only call createSignedUrls if we have paths (never with empty array)
+    if (allPaths.length > 0) {
+      try {
+        const { data: signedUrls, error: signError } = await supabaseAdmin.storage
+          .from("offer-proofs")
+          .createSignedUrls(allPaths, 3600);
+
+        if (signError) {
+          console.error("Failed to create signed URLs:", signError);
+          // Don't fail the whole list - set all to null
+          for (const path of allPaths) {
+            pathToUrlMap.set(path, null);
+          }
+        } else if (signedUrls) {
+          // Map results back by path
+          // One bad/missing file should give { url: null } for that path only
+          for (let i = 0; i < allPaths.length; i++) {
+            const path = allPaths[i];
+            const urlData = signedUrls[i];
+            
+            // If there's an error for this specific file, set url to null
+            if (urlData?.error) {
+              pathToUrlMap.set(path, null);
+            } else {
+              pathToUrlMap.set(path, urlData?.signedUrl ?? null);
+            }
+          }
+        }
+      } catch (signError) {
+        // Catch any unexpected errors during signing
+        console.error("Unexpected error creating signed URLs:", signError);
+        // Set all paths to null instead of failing
+        for (const path of allPaths) {
+          pathToUrlMap.set(path, null);
+        }
+      }
     }
-  }
 
-  return (
-    (data ?? []) as Array<CampaignSubmissionRow & { campaigns: { name: string } | null }>
-  ).map((s) => ({
-    id: s.id,
-    campaignId: s.campaign_id,
-    campaignTitle: s.campaigns?.name ?? "Campaign",
-    publisherId: s.user_id, // NOT publisher_id!
-    publisherName: profileMap.get(s.user_id)?.name ?? "User",
-    proofPaths: s.proof_paths, // Raw paths
-    proofUrls: (s.proof_paths || []).map((path) => ({
-      path,
-      url: pathToUrlMap.get(path) ?? null,
-    })),
-    userNote: s.user_note,
-    status: s.status,
-    rejectionReason: s.rejection_reason,
-    appealText: s.appeal_text,
-    reward: num(s.reward_amount),
-    submittedAt: s.created_at,
-  }));
+    return (
+      (data ?? []) as Array<CampaignSubmissionRow & { campaigns: { name: string } | null }>
+    ).map((s) => {
+      // Treat proof_paths null/undefined/{} as []
+      const proofPaths = Array.isArray(s.proof_paths) ? s.proof_paths : [];
+      
+      return {
+        id: s.id,
+        campaignId: s.campaign_id,
+        campaignTitle: s.campaigns?.name ?? "Campaign",
+        publisherId: s.user_id, // NOT publisher_id!
+        publisherName: profileMap.get(s.user_id)?.name ?? "User",
+        proofPaths, // Normalized array
+        proofUrls: proofPaths.map((path) => ({
+          path,
+          url: pathToUrlMap.get(path) ?? null,
+        })),
+        userNote: s.user_note,
+        fieldValues: s.field_values || {},
+        status: s.status,
+        rejectionReason: s.rejection_reason,
+        appealText: s.appeal_text,
+        reward: num(s.reward_amount),
+        submittedAt: s.created_at,
+      };
+    });
+  } catch (error) {
+    // Log the full error for debugging
+    console.error("listPendingProofsImpl error:", error);
+    console.error("Stack trace:", error instanceof Error ? error.stack : "No stack trace");
+    
+    // Re-throw with the actual error message so it shows in server logs and UI
+    throw new Error(
+      `Failed to load proof submissions: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
 }
 
 /* ----------------------------------------------------------------- actions */

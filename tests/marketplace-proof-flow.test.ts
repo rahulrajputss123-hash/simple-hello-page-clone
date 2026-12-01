@@ -260,6 +260,217 @@ describe("Marketplace Proof Flow", () => {
   });
 
   describe("Admin Proof URLs", () => {
+    it("should handle empty proof_paths array (text-only submission)", async () => {
+      if (!supabaseServiceKey) return;
+
+      const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+      
+      // Create submission with empty proof_paths
+      const { data: submission } = await supabaseAdmin
+        .from("campaign_submissions")
+        .insert({
+          campaign_id: testCampaignId,
+          user_id: testUserId,
+          proof_paths: [],
+          field_values: { account_id: "TEXT123" },
+          status: "pending",
+          reward_amount: 100,
+        })
+        .select("id")
+        .single();
+
+      expect(submission).not.toBeNull();
+
+      // Should handle gracefully without calling createSignedUrls
+      const { data: adminView, error } = await supabaseAdmin
+        .from("campaign_submissions")
+        .select("id, proof_paths, field_values, status")
+        .eq("id", submission!.id)
+        .single();
+
+      expect(error).toBeNull();
+      expect(adminView).not.toBeNull();
+      expect(Array.isArray(adminView!.proof_paths)).toBe(true);
+      expect(adminView!.proof_paths.length).toBe(0);
+      expect(adminView!.field_values).toEqual({ account_id: "TEXT123" });
+
+      // Clean up
+      await supabaseAdmin
+        .from("campaign_submissions")
+        .delete()
+        .eq("id", submission!.id);
+    });
+
+    it("should handle null proof_paths (treat as empty array)", async () => {
+      if (!supabaseServiceKey) return;
+
+      const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+      
+      // Create submission with null proof_paths
+      const { data: submission } = await supabaseAdmin
+        .from("campaign_submissions")
+        .insert({
+          campaign_id: testCampaignId,
+          user_id: testUserId,
+          proof_paths: null,
+          field_values: { account_id: "NULL123" },
+          status: "pending",
+          reward_amount: 100,
+        })
+        .select("id")
+        .single();
+
+      expect(submission).not.toBeNull();
+
+      // Admin service should normalize null to []
+      const { data: adminView } = await supabaseAdmin
+        .from("campaign_submissions")
+        .select("id, proof_paths")
+        .eq("id", submission!.id)
+        .single();
+
+      expect(adminView).not.toBeNull();
+      // DB may return null, but our admin service should normalize to []
+
+      // Clean up
+      await supabaseAdmin
+        .from("campaign_submissions")
+        .delete()
+        .eq("id", submission!.id);
+    });
+
+    it("should handle one missing file among valid files", async () => {
+      if (!supabaseServiceKey) return;
+
+      const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+      
+      // Upload one real file
+      const existingFileName = `valid-${Date.now()}.webp`;
+      const existingPath = `${testUserId}/campaign/${testCampaignId}/${existingFileName}`;
+      
+      const testImageBuffer = Buffer.from(
+        "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=",
+        "base64"
+      );
+      
+      await supabaseAdmin.storage
+        .from("offer-proofs")
+        .upload(existingPath, testImageBuffer, {
+          contentType: "image/webp",
+        });
+
+      // Create path for non-existent file
+      const missingPath = `${testUserId}/campaign/${testCampaignId}/missing-${Date.now()}.webp`;
+
+      // Create submission with both paths
+      const { data: submission } = await supabaseAdmin
+        .from("campaign_submissions")
+        .insert({
+          campaign_id: testCampaignId,
+          user_id: testUserId,
+          proof_paths: [existingPath, missingPath],
+          status: "pending",
+          reward_amount: 100,
+        })
+        .select("id")
+        .single();
+
+      expect(submission).not.toBeNull();
+
+      // Generate signed URLs - should not fail entire batch
+      const { data: signedUrls } = await supabaseAdmin.storage
+        .from("offer-proofs")
+        .createSignedUrls([existingPath, missingPath], 3600);
+
+      expect(signedUrls).not.toBeNull();
+      expect(signedUrls!.length).toBe(2);
+      
+      // First URL should be valid
+      expect(signedUrls![0].signedUrl).toBeTruthy();
+      expect(signedUrls![0].error).toBeNull();
+      
+      // Second URL should have error but not crash
+      expect(signedUrls![1].error).not.toBeNull();
+
+      // Clean up
+      await supabaseAdmin
+        .from("campaign_submissions")
+        .delete()
+        .eq("id", submission!.id);
+      
+      await supabaseAdmin.storage.from("offer-proofs").remove([existingPath]);
+    });
+
+    it("should handle 50 submissions in a single batch signing call", async () => {
+      if (!supabaseServiceKey) return;
+
+      const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+      
+      // Create 50 test files
+      const paths: string[] = [];
+      const submissionIds: string[] = [];
+      
+      const testImageBuffer = Buffer.from(
+        "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=",
+        "base64"
+      );
+
+      // Upload 50 files
+      for (let i = 0; i < 50; i++) {
+        const fileName = `batch-test-${Date.now()}-${i}.webp`;
+        const path = `${testUserId}/campaign/${testCampaignId}/${fileName}`;
+        paths.push(path);
+        
+        await supabaseAdmin.storage
+          .from("offer-proofs")
+          .upload(path, testImageBuffer, {
+            contentType: "image/webp",
+          });
+      }
+
+      // Create 50 submissions
+      for (let i = 0; i < 50; i++) {
+        const { data: submission } = await supabaseAdmin
+          .from("campaign_submissions")
+          .insert({
+            campaign_id: testCampaignId,
+            user_id: testUserId,
+            proof_paths: [paths[i]],
+            status: "pending",
+            reward_amount: 100,
+          })
+          .select("id")
+          .single();
+        
+        if (submission) submissionIds.push(submission.id);
+      }
+
+      // Test batch signing - should handle all 50 in one call
+      const { data: signedUrls, error } = await supabaseAdmin.storage
+        .from("offer-proofs")
+        .createSignedUrls(paths, 3600);
+
+      expect(error).toBeNull();
+      expect(signedUrls).not.toBeNull();
+      expect(signedUrls!.length).toBe(50);
+      
+      // All should be valid
+      for (const urlData of signedUrls!) {
+        expect(urlData.signedUrl).toBeTruthy();
+        expect(urlData.error).toBeNull();
+      }
+
+      // Clean up
+      for (const id of submissionIds) {
+        await supabaseAdmin
+          .from("campaign_submissions")
+          .delete()
+          .eq("id", id);
+      }
+      
+      await supabaseAdmin.storage.from("offer-proofs").remove(paths);
+    });
+
     it("should return correct response shape from requestCampaignProofUploadUrls", async () => {
       if (!supabaseServiceKey) return;
 

@@ -254,7 +254,20 @@ export function ProofReviews() {
           <Skeleton className="h-32 rounded-2xl" />
         </div>
       ) : proofs.isError ? (
-        <p className="surface-card mt-3 p-4 text-sm text-destructive">Couldn't load proofs.</p>
+        <div className="surface-card mt-3 p-4">
+          <p className="text-sm text-destructive mb-3">
+            {proofs.error instanceof Error 
+              ? proofs.error.message.replace(/^Error: /, "")
+              : "Couldn't load proofs."}
+          </p>
+          <Button 
+            size="sm" 
+            variant="outline" 
+            onClick={() => proofs.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
       ) : proofs.data.length === 0 ? (
         <p className="surface-card mt-3 p-4 text-center text-sm text-muted-foreground">
           No proofs pending review.
@@ -264,8 +277,8 @@ export function ProofReviews() {
           {proofs.data.map((p) => (
             <li key={p.id} className="surface-card p-4">
               <div className="flex gap-3">
-                {/* Proof screenshots with signed URLs */}
-                {p.proofUrls && p.proofUrls.length > 0 ? (
+                {/* Proof screenshots with signed URLs - only show if proofUrls exist */}
+                {p.proofUrls && p.proofUrls.length > 0 && (
                   <div className="flex shrink-0 flex-col gap-2">
                     {p.proofUrls.map((proof, idx) => (
                       <div key={idx} className="relative">
@@ -294,13 +307,6 @@ export function ProofReviews() {
                       </div>
                     ))}
                   </div>
-                ) : (
-                  <span
-                    aria-label="No screenshot uploaded"
-                    className="grid h-32 w-32 shrink-0 place-items-center rounded-xl border border-dashed border-border bg-background-alt text-muted-foreground"
-                  >
-                    <ImageIcon className="size-6" />
-                  </span>
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{p.campaignTitle}</p>
