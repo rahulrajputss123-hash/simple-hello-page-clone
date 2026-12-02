@@ -229,7 +229,7 @@ export async function processToroxPostback(
   // 8. Find offer by external_offer_id and provider
   const offerQuery = await supabaseAdmin
     .from("offers")
-    .select("id, title, reward_amount, network_payout, revenue_share, raw_offer_data, is_active, provider_id, offer_providers!inner(slug)")
+    .select("id, title, reward_amount, network_payout, revenue_share, raw_payload, is_active, provider_id, offer_providers!inner(slug)")
     .eq("external_offer_id", externalOfferId)
     .eq("offer_providers.slug", "torox")
     .maybeSingle();
@@ -262,7 +262,7 @@ export async function processToroxPostback(
   }
 
   // 10. Determine if multi-event offer
-  const rawOfferData = offer.raw_offer_data || {};
+  const rawOfferData = offer.raw_payload || {};
   const events = Array.isArray(rawOfferData.events) ? rawOfferData.events : [];
   const isMultiEvent = events.length > 1;
   
@@ -275,7 +275,7 @@ export async function processToroxPostback(
   let creditReason: string;
   
   if (shouldUsePostbackPayout) {
-    // Use postback payout with user revenue share
+    // Guard path: Use postback payout with user revenue share
     const revenueShare = Number(offer.revenue_share) || (networkPayout > 0 ? offer.reward_amount / networkPayout : 0.8);
     const calculatedReward = Math.round(postbackPayoutUsd * revenueShare * 1000000) / 1000000; // 6 decimals
     const maxReward = Number(offer.reward_amount);
@@ -308,14 +308,22 @@ export async function processToroxPostback(
       },
     });
   } else {
-    // Single-event or normal offer: use database reward_amount
+    // Normal path: single-event offer with consistent postback - use database reward_amount
     reward = Number(offer.reward_amount);
     creditReason = "offer_reward_amount";
   }
   
-  // 10b. Apply $20 cap - amounts above this go to manual review
-  const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 20.0;
-  const requiresManualReview = reward > AUTO_CREDIT_CAP;
+  // 10b. Apply caps
+  const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 50.0;
+  const AUTO_CREDIT_HARD_LIMIT = Number(process.env["AUTO_CREDIT_HARD_LIMIT"]) || 2000.0;
+  
+  // Hard limit applies to all paths
+  const exceedsHardLimit = reward > AUTO_CREDIT_HARD_LIMIT;
+  
+  // Soft cap only applies to guard path (multi-event or low payout)
+  const exceedsSoftCap = shouldUsePostbackPayout && reward > AUTO_CREDIT_CAP;
+  
+  const requiresManualReview = exceedsHardLimit || exceedsSoftCap;
 
   // 11. Check for duplicate - include event in dedup key for multi-event offers
   const dedupKey = isMultiEvent && event 
@@ -352,7 +360,10 @@ export async function processToroxPostback(
   }
 
   // 12. Insert pending claim with dedup fields
-  // 12. Insert pending claim with dedup fields
+  const adminNote = requiresManualReview 
+    ? (exceedsHardLimit ? "auto credit hard limit" : "auto credit cap")
+    : null;
+    
   const claimInsert = await supabaseAdmin
     .from("offer_claims")
     .insert({
@@ -362,7 +373,7 @@ export async function processToroxPostback(
       status: "pending",
       provider_slug: "torox",
       external_lead_id: dedupKey,
-      postback_payout: postbackPayoutUsd,
+      admin_note: adminNote,
     } as never)
     .select("id")
     .maybeSingle();
@@ -372,15 +383,18 @@ export async function processToroxPostback(
     return { ok: true, status: "duplicate", reason: "duplicate" };
   }
 
-  // 13. If amount exceeds cap, leave pending for manual review
+  // 13. If amount exceeds cap, leave pending for manual review (do NOT credit wallet)
   if (requiresManualReview) {
+    const capType = exceedsHardLimit ? "hard limit" : "soft cap";
+    const capValue = exceedsHardLimit ? AUTO_CREDIT_HARD_LIMIT : AUTO_CREDIT_CAP;
+    
     await logAutomation({
       eventType: "wallet_credit",
       status: "warning",
       source: "torox_feed_postback",
       userId,
       referenceId: claimInsert.data.id,
-      message: `Claim $${reward.toFixed(2)} exceeds auto-credit cap ($${AUTO_CREDIT_CAP}), pending manual review`,
+      message: `Claim $${reward.toFixed(2)} exceeds ${capType} ($${capValue}), pending manual review`,
       context: {
         offerId: offer.id,
         externalOfferId,
@@ -391,6 +405,9 @@ export async function processToroxPostback(
         postbackPayout: postbackPayoutUsd,
         creditedAmount: reward,
         autoCreditCap: AUTO_CREDIT_CAP,
+        autoCreditHardLimit: AUTO_CREDIT_HARD_LIMIT,
+        exceedsHardLimit,
+        exceedsSoftCap,
         creditReason,
         networkPayout: payoutAmount,
         offerAmount,

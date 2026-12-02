@@ -91,7 +91,7 @@ export async function processOfferPostback(
 
   // ---- Dedupe via offer_claims.postback_txn_id unique index ---------------
   // Check for multi-event offers and calculate appropriate reward
-  const rawOfferData = o.raw_offer_data || {};
+  const rawOfferData = o.raw_payload || {};
   const events = Array.isArray(rawOfferData.events) ? rawOfferData.events : [];
   const isMultiEvent = events.length > 1;
   
@@ -103,7 +103,7 @@ export async function processOfferPostback(
   let creditReason: string;
   
   if (shouldUsePostbackPayout) {
-    // Use postback payout with user revenue share
+    // Guard path: Use postback payout with user revenue share
     const revenueShare = Number(o.revenue_share) || (networkPayout > 0 ? o.reward_amount / networkPayout : 0.8);
     const calculatedReward = Math.round(postbackPayoutUsd * revenueShare * 1000000) / 1000000; // 6 decimals
     const maxReward = Number(o.reward_amount);
@@ -133,14 +133,22 @@ export async function processOfferPostback(
       },
     });
   } else {
-    // Single-event or normal offer: use database reward_amount
+    // Normal path: single-event offer with consistent postback - use database reward_amount
     reward = Number(o.reward_amount);
     creditReason = "offer_reward_amount";
   }
   
-  // Apply $20 cap - amounts above this go to manual review
-  const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 20.0;
-  const requiresManualReview = reward > AUTO_CREDIT_CAP;
+  // Apply caps
+  const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 50.0;
+  const AUTO_CREDIT_HARD_LIMIT = Number(process.env["AUTO_CREDIT_HARD_LIMIT"]) || 2000.0;
+  
+  // Hard limit applies to all paths
+  const exceedsHardLimit = reward > AUTO_CREDIT_HARD_LIMIT;
+  
+  // Soft cap only applies to guard path (multi-event or low payout)
+  const exceedsSoftCap = shouldUsePostbackPayout && reward > AUTO_CREDIT_CAP;
+  
+  const requiresManualReview = exceedsHardLimit || exceedsSoftCap;
   
   const existing = await supabaseAdmin
     .from("offer_claims")
@@ -167,6 +175,10 @@ export async function processOfferPostback(
   // credit fails, the claim is left pending in the admin Claims queue instead
   // of 'approved' but unpaid.
   const providerSlug = o.offer_providers?.slug || null;
+  const adminNote = requiresManualReview 
+    ? (exceedsHardLimit ? "auto credit hard limit" : "auto credit cap")
+    : null;
+    
   const claim = await supabaseAdmin
     .from("offer_claims")
     .insert({
@@ -175,8 +187,8 @@ export async function processOfferPostback(
       reward_amount: reward,
       status: "pending",
       postback_txn_id: txnId,
-      postback_payout: postbackPayoutUsd,
       provider_slug: providerSlug,
+      admin_note: adminNote,
     } as never)
     .select("id")
     .maybeSingle();
@@ -185,21 +197,27 @@ export async function processOfferPostback(
     return { ok: true, status: "duplicate", reason: "duplicate" };
   }
 
-  // If amount exceeds cap, leave pending for manual review
+  // If amount exceeds cap, leave pending for manual review (do NOT credit wallet)
   if (requiresManualReview) {
+    const capType = exceedsHardLimit ? "hard limit" : "soft cap";
+    const capValue = exceedsHardLimit ? AUTO_CREDIT_HARD_LIMIT : AUTO_CREDIT_CAP;
+    
     await logAutomation({
       eventType: "wallet_credit",
       status: "warning",
       source: "offer_postback",
       userId,
       referenceId: claim.data.id,
-      message: `Claim $${reward.toFixed(2)} exceeds auto-credit cap ($${AUTO_CREDIT_CAP}), pending manual review`,
+      message: `Claim $${reward.toFixed(2)} exceeds ${capType} ($${capValue}), pending manual review`,
       context: { 
         offerId: req.offerId, 
         txnId, 
         postbackPayout: postbackPayoutUsd,
         creditedAmount: reward,
         autoCreditCap: AUTO_CREDIT_CAP,
+        autoCreditHardLimit: AUTO_CREDIT_HARD_LIMIT,
+        exceedsHardLimit,
+        exceedsSoftCap,
         creditReason,
       },
     });
