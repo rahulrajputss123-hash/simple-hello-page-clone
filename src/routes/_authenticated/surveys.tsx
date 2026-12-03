@@ -131,7 +131,7 @@ function SurveyGridCard({ survey }: { survey: Survey }) {
     return (
       <button
         onClick={handleClick}
-        className="group relative flex h-full min-h-[180px] flex-col gap-2 rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
+        className="group relative flex h-full min-h-[180px] flex-col gap-2 overflow-hidden rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
         style={{
           background: `linear-gradient(to bottom, ${providerColors.bg}, white)`,
           border: `1px solid ${providerColors.border}`,
@@ -174,17 +174,17 @@ function SurveyGridCard({ survey }: { survey: Survey }) {
           )}
         </div>
 
-        <div className="mt-4 flex flex-1 flex-col">
+        <div className="mt-4 flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="text-sm font-medium">{survey.title}</div>
           
           {/* Coins and Time row */}
-          <div className="mt-2 flex items-center gap-2 text-xs">
-            <div className="flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5">
-              <Coins className="h-3 w-3 text-amber-600" />
+          <div className="mt-2 flex max-w-full min-w-0 flex-wrap items-center gap-1 text-xs">
+            <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px]">
+              <Coins className="h-2.5 w-2.5 text-amber-600 sm:h-3 sm:w-3" />
               <span className="font-semibold text-amber-700">{survey.payoutCoins}</span>
             </div>
-            <div className="flex items-center gap-0.5 rounded-full bg-blue-100 px-1.5 py-0.5">
-              <Clock className="h-3 w-3 text-blue-600" />
+            <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-blue-100 px-1.5 py-0.5 text-[11px]">
+              <Clock className="h-2.5 w-2.5 text-blue-600 sm:h-3 sm:w-3" />
               <span className="font-semibold text-blue-700">{survey.loi}m</span>
             </div>
           </div>
@@ -219,7 +219,7 @@ function SurveyGridCard({ survey }: { survey: Survey }) {
   return (
     <button
       onClick={handleClick}
-      className="group relative flex h-full min-h-[180px] flex-col gap-2 rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
+      className="group relative flex h-full min-h-[180px] flex-col gap-2 overflow-hidden rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
       style={{
         background: `linear-gradient(to bottom, ${providerColors.bg}, white)`,
         border: `1px solid ${providerColors.border}`,
@@ -262,7 +262,7 @@ function SurveyGridCard({ survey }: { survey: Survey }) {
         )}
       </div>
 
-      <div className="mt-6 flex flex-1 flex-col gap-2">
+      <div className="mt-6 flex min-w-0 flex-1 flex-col gap-2 overflow-hidden">
         {/* Reward - dark color */}
         <div className="flex items-baseline gap-1">
           <span className="text-2xl font-bold leading-none" style={{ color: "#0F3D3A" }}>
