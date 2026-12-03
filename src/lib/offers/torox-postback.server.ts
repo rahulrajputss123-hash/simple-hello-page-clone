@@ -229,7 +229,7 @@ export async function processToroxPostback(
   // 8. Find offer by external_offer_id and provider
   const offerQuery = await supabaseAdmin
     .from("offers")
-    .select("id, title, reward_amount, is_active, provider_id, offer_providers!inner(slug)")
+    .select("id, title, reward_amount, network_payout, revenue_share, raw_payload, is_active, provider_id, offer_providers!inner(slug)")
     .eq("external_offer_id", externalOfferId)
     .eq("offer_providers.slug", "torox")
     .maybeSingle();
@@ -261,12 +261,80 @@ export async function processToroxPostback(
     return { ok: false, status: "rejected", reason: "user_not_found" };
   }
 
-  // 10. Check for duplicate using (provider_slug='torox', external_lead_id=conversionId)
+  // 10. Determine if multi-event offer
+  const rawOfferData = offer.raw_payload || {};
+  const events = Array.isArray(rawOfferData.events) ? rawOfferData.events : [];
+  const isMultiEvent = events.length > 1;
+  
+  // 10a. Calculate reward based on postback payout for multi-event or low-payout cases
+  const networkPayout = Number(offer.network_payout) || 0;
+  const postbackPayoutUsd = payoutAmount;
+  const shouldUsePostbackPayout = isMultiEvent || (postbackPayoutUsd < networkPayout * 0.5);
+  
+  let reward: number;
+  let creditReason: string;
+  
+  if (shouldUsePostbackPayout) {
+    // Guard path: Use postback payout with user revenue share
+    const revenueShare = Number(offer.revenue_share) || (networkPayout > 0 ? offer.reward_amount / networkPayout : 0.8);
+    const calculatedReward = Math.round(postbackPayoutUsd * revenueShare * 1000000) / 1000000; // 6 decimals
+    const maxReward = Number(offer.reward_amount);
+    reward = Math.min(calculatedReward, maxReward);
+    
+    creditReason = isMultiEvent 
+      ? `event_payout (multi-event: ${events.length} events)` 
+      : `event_payout (postback ${postbackPayoutUsd} < 50% of network ${networkPayout})`;
+      
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "info",
+      source: "torox_feed_postback",
+      userId,
+      message: `Using postback payout for ${isMultiEvent ? 'multi-event' : 'low-payout'} offer`,
+      context: {
+        offerId: offer.id,
+        externalOfferId,
+        conversionId,
+        event: event || null,
+        postbackPayout: postbackPayoutUsd,
+        networkPayout,
+        revenueShare,
+        calculatedReward,
+        maxReward,
+        creditedAmount: reward,
+        reason: creditReason,
+        isMultiEvent,
+        eventCount: events.length,
+      },
+    });
+  } else {
+    // Normal path: single-event offer with consistent postback - use database reward_amount
+    reward = Number(offer.reward_amount);
+    creditReason = "offer_reward_amount";
+  }
+  
+  // 10b. Apply caps
+  const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 50.0;
+  const AUTO_CREDIT_HARD_LIMIT = Number(process.env["AUTO_CREDIT_HARD_LIMIT"]) || 2000.0;
+  
+  // Hard limit applies to all paths
+  const exceedsHardLimit = reward > AUTO_CREDIT_HARD_LIMIT;
+  
+  // Soft cap only applies to guard path (multi-event or low payout)
+  const exceedsSoftCap = shouldUsePostbackPayout && reward > AUTO_CREDIT_CAP;
+  
+  const requiresManualReview = exceedsHardLimit || exceedsSoftCap;
+
+  // 11. Check for duplicate - include event in dedup key for multi-event offers
+  const dedupKey = isMultiEvent && event 
+    ? `${conversionId}:${event}` 
+    : conversionId;
+    
   const existingClaim = await supabaseAdmin
     .from("offer_claims")
     .select("id, status")
     .eq("provider_slug", "torox")
-    .eq("external_lead_id", conversionId)
+    .eq("external_lead_id", dedupKey)
     .maybeSingle();
 
   if (existingClaim.data) {
@@ -282,6 +350,8 @@ export async function processToroxPostback(
         externalOfferId,
         offerName,
         conversionId,
+        event: event || null,
+        dedupKey,
         userIp,
         sourceIp,
       },
@@ -289,8 +359,11 @@ export async function processToroxPostback(
     return { ok: true, status: "duplicate", reason: "duplicate", claimId: existingClaim.data.id };
   }
 
-  // 11. Insert pending claim with dedup fields
-  const reward = Number(offer.reward_amount);
+  // 12. Insert pending claim with dedup fields
+  const adminNote = requiresManualReview 
+    ? (exceedsHardLimit ? "auto credit hard limit" : "auto credit cap")
+    : null;
+    
   const claimInsert = await supabaseAdmin
     .from("offer_claims")
     .insert({
@@ -299,7 +372,8 @@ export async function processToroxPostback(
       reward_amount: reward,
       status: "pending",
       provider_slug: "torox",
-      external_lead_id: conversionId,
+      external_lead_id: dedupKey,
+      admin_note: adminNote,
     } as never)
     .select("id")
     .maybeSingle();
@@ -309,12 +383,55 @@ export async function processToroxPostback(
     return { ok: true, status: "duplicate", reason: "duplicate" };
   }
 
-  // 12. Settle claim and credit wallet atomically
+  // 13. If amount exceeds cap, leave pending for manual review (do NOT credit wallet)
+  if (requiresManualReview) {
+    const capType = exceedsHardLimit ? "hard limit" : "soft cap";
+    const capValue = exceedsHardLimit ? AUTO_CREDIT_HARD_LIMIT : AUTO_CREDIT_CAP;
+    
+    await logAutomation({
+      eventType: "wallet_credit",
+      status: "warning",
+      source: "torox_feed_postback",
+      userId,
+      referenceId: claimInsert.data.id,
+      message: `Claim $${reward.toFixed(2)} exceeds ${capType} ($${capValue}), pending manual review`,
+      context: {
+        offerId: offer.id,
+        externalOfferId,
+        offerName,
+        conversionId,
+        event: event || null,
+        dedupKey,
+        postbackPayout: postbackPayoutUsd,
+        creditedAmount: reward,
+        autoCreditCap: AUTO_CREDIT_CAP,
+        autoCreditHardLimit: AUTO_CREDIT_HARD_LIMIT,
+        exceedsHardLimit,
+        exceedsSoftCap,
+        creditReason,
+        networkPayout: payoutAmount,
+        offerAmount,
+        currencyName,
+        packageId,
+        userIp,
+        sourceIp,
+        subid1,
+        subid2,
+        subid3,
+        clickTs,
+        conversionTs,
+      },
+    });
+    return { ok: true, status: "credited", reward, claimId: claimInsert.data.id };
+  }
+
+  // 14. Settle claim and credit wallet atomically
+  // 14. Settle claim and credit wallet atomically
   try {
     const settled = await settleOfferClaimRpc({
       claimId: claimInsert.data.id,
       decision: "approved",
-      note: "Auto-credited via Torox feed postback",
+      note: `Auto-credited via Torox feed postback (${creditReason})`,
       reward,
     });
 
@@ -335,11 +452,15 @@ export async function processToroxPostback(
         externalOfferId,
         offerName,
         conversionId,
+        event: event || null,
+        dedupKey,
+        postbackPayout: postbackPayoutUsd,
+        creditedAmount: reward,
+        creditReason,
         networkPayout: payoutAmount,
         offerAmount,
         currencyName,
         packageId,
-        event,
         userIp,
         sourceIp,
         subid1,
@@ -353,24 +474,28 @@ export async function processToroxPostback(
     return { ok: false, status: "rejected", reason: "wallet_credit_failed" };
   }
 
-  // 13. Log success
+  // 15. Log success
   await logAutomation({
     eventType: "wallet_credit",
     status: "success",
     source: "torox_feed_postback",
     userId,
     referenceId: claimInsert.data.id,
-    message: `Credited $${reward.toFixed(2)} for offer ${offer.title}`,
+    message: `Credited $${reward.toFixed(2)} for offer ${offer.title} (${creditReason})`,
     context: {
       offerId: offer.id,
       externalOfferId,
       offerName,
       conversionId,
+      event: event || null,
+      dedupKey,
+      postbackPayout: postbackPayoutUsd,
+      creditedAmount: reward,
+      creditReason,
       networkPayout: payoutAmount,
       offerAmount,
       currencyName,
       packageId,
-      event,
       userIp,
       sourceIp,
       subid1,
@@ -381,7 +506,7 @@ export async function processToroxPostback(
     },
   });
 
-  // 14. Pay referral milestone (non-fatal)
+  // 16. Pay referral milestone (non-fatal)
   try {
     await payReferralMilestone(userId, "earning", "Referral: friend's first earning");
   } catch {

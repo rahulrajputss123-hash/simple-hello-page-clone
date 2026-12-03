@@ -47,7 +47,7 @@ function signatureMatches(expected: string, provided: string): boolean {
 export async function processOfferPostback(
   req: OfferPostbackRequest,
 ): Promise<OfferPostbackResult> {
-  const offer = await supabaseAdmin.from("offers").select("*").eq("id", req.offerId).maybeSingle();
+  const offer = await supabaseAdmin.from("offers").select("*, offer_providers!inner(slug)").eq("id", req.offerId).maybeSingle();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const o = offer.data as any;
   if (!o) return log("unknown_offer", req, null, null, null);
@@ -90,6 +90,66 @@ export async function processOfferPostback(
   if (!userId) return log("user_not_found", req, req.offerId, userRef, null);
 
   // ---- Dedupe via offer_claims.postback_txn_id unique index ---------------
+  // Check for multi-event offers and calculate appropriate reward
+  const rawOfferData = o.raw_payload || {};
+  const events = Array.isArray(rawOfferData.events) ? rawOfferData.events : [];
+  const isMultiEvent = events.length > 1;
+  
+  const networkPayout = Number(o.network_payout) || 0;
+  const postbackPayoutUsd = amount;
+  const shouldUsePostbackPayout = isMultiEvent || (postbackPayoutUsd < networkPayout * 0.5 && postbackPayoutUsd > 0);
+  
+  let reward: number;
+  let creditReason: string;
+  
+  if (shouldUsePostbackPayout) {
+    // Guard path: Use postback payout with user revenue share
+    const revenueShare = Number(o.revenue_share) || (networkPayout > 0 ? o.reward_amount / networkPayout : 0.8);
+    const calculatedReward = Math.round(postbackPayoutUsd * revenueShare * 1000000) / 1000000; // 6 decimals
+    const maxReward = Number(o.reward_amount);
+    reward = Math.min(calculatedReward, maxReward);
+    creditReason = isMultiEvent 
+      ? `event_payout (multi-event: ${events.length} events)` 
+      : `event_payout (postback ${postbackPayoutUsd} < 50% of network ${networkPayout})`;
+      
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "info",
+      source: "offer_postback",
+      userId,
+      message: `Using postback payout for ${isMultiEvent ? 'multi-event' : 'low-payout'} offer`,
+      context: {
+        offerId: req.offerId,
+        txnId,
+        postbackPayout: postbackPayoutUsd,
+        networkPayout,
+        revenueShare,
+        calculatedReward,
+        maxReward,
+        creditedAmount: reward,
+        reason: creditReason,
+        isMultiEvent,
+        eventCount: events.length,
+      },
+    });
+  } else {
+    // Normal path: single-event offer with consistent postback - use database reward_amount
+    reward = Number(o.reward_amount);
+    creditReason = "offer_reward_amount";
+  }
+  
+  // Apply caps
+  const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 50.0;
+  const AUTO_CREDIT_HARD_LIMIT = Number(process.env["AUTO_CREDIT_HARD_LIMIT"]) || 2000.0;
+  
+  // Hard limit applies to all paths
+  const exceedsHardLimit = reward > AUTO_CREDIT_HARD_LIMIT;
+  
+  // Soft cap only applies to guard path (multi-event or low payout)
+  const exceedsSoftCap = shouldUsePostbackPayout && reward > AUTO_CREDIT_CAP;
+  
+  const requiresManualReview = exceedsHardLimit || exceedsSoftCap;
+  
   const existing = await supabaseAdmin
     .from("offer_claims")
     .select("id, status")
@@ -114,7 +174,11 @@ export async function processOfferPostback(
   // offer_claim_settle approves and credits it in one transaction. If the
   // credit fails, the claim is left pending in the admin Claims queue instead
   // of 'approved' but unpaid.
-  const reward = Number(o.reward_amount);
+  const providerSlug = o.offer_providers?.slug || null;
+  const adminNote = requiresManualReview 
+    ? (exceedsHardLimit ? "auto credit hard limit" : "auto credit cap")
+    : null;
+    
   const claim = await supabaseAdmin
     .from("offer_claims")
     .insert({
@@ -123,6 +187,8 @@ export async function processOfferPostback(
       reward_amount: reward,
       status: "pending",
       postback_txn_id: txnId,
+      provider_slug: providerSlug,
+      admin_note: adminNote,
     } as never)
     .select("id")
     .maybeSingle();
@@ -131,11 +197,38 @@ export async function processOfferPostback(
     return { ok: true, status: "duplicate", reason: "duplicate" };
   }
 
+  // If amount exceeds cap, leave pending for manual review (do NOT credit wallet)
+  if (requiresManualReview) {
+    const capType = exceedsHardLimit ? "hard limit" : "soft cap";
+    const capValue = exceedsHardLimit ? AUTO_CREDIT_HARD_LIMIT : AUTO_CREDIT_CAP;
+    
+    await logAutomation({
+      eventType: "wallet_credit",
+      status: "warning",
+      source: "offer_postback",
+      userId,
+      referenceId: claim.data.id,
+      message: `Claim $${reward.toFixed(2)} exceeds ${capType} ($${capValue}), pending manual review`,
+      context: { 
+        offerId: req.offerId, 
+        txnId, 
+        postbackPayout: postbackPayoutUsd,
+        creditedAmount: reward,
+        autoCreditCap: AUTO_CREDIT_CAP,
+        autoCreditHardLimit: AUTO_CREDIT_HARD_LIMIT,
+        exceedsHardLimit,
+        exceedsSoftCap,
+        creditReason,
+      },
+    });
+    return { ok: true, status: "credited", reward, claimId: claim.data.id };
+  }
+
   try {
     const settled = await settleOfferClaimRpc({
       claimId: claim.data.id,
       decision: "approved",
-      note: "Auto-credited via postback",
+      note: `Auto-credited via postback (${creditReason})`,
       reward,
     });
     if (!settled.settled) {
@@ -150,7 +243,14 @@ export async function processOfferPostback(
       userId,
       referenceId: claim.data.id,
       message: error instanceof Error ? error.message : "Wallet credit failed",
-      context: { offerId: req.offerId, txnId, leftPendingForReview: true },
+      context: { 
+        offerId: req.offerId, 
+        txnId, 
+        postbackPayout: postbackPayoutUsd,
+        creditedAmount: reward,
+        creditReason,
+        leftPendingForReview: true 
+      },
     });
     return { ok: false, status: "rejected", reason: "wallet_credit_failed" };
   }
@@ -161,8 +261,14 @@ export async function processOfferPostback(
     source: "offer_postback",
     userId,
     referenceId: claim.data.id,
-    message: `Credited $${reward.toFixed(2)} for offer ${o.title}`,
-    context: { offerId: req.offerId, txnId },
+    message: `Credited $${reward.toFixed(2)} for offer ${o.title} (${creditReason})`,
+    context: { 
+      offerId: req.offerId, 
+      txnId,
+      postbackPayout: postbackPayoutUsd,
+      creditedAmount: reward,
+      creditReason,
+    },
   });
 
   try {

@@ -127,7 +127,7 @@ function SurveyCard({ survey }: { survey: Survey }) {
     return (
       <button
         onClick={handleClick}
-        className="group relative flex h-full min-h-[180px] flex-col gap-2.5 rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
+        className="group relative flex h-full min-h-[180px] flex-col gap-2.5 overflow-hidden rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
         style={{
           background: `linear-gradient(to bottom, ${providerColors.bg}, white)`,
           border: `1px solid ${providerColors.border}`,
@@ -171,7 +171,7 @@ function SurveyCard({ survey }: { survey: Survey }) {
         </div>
 
         {/* Content */}
-        <div className="mt-4 flex flex-1 flex-col">
+        <div className="mt-4 flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="text-sm font-medium">Timewall Surveys</div>
           <div className="text-xs text-muted-foreground">Browse more surveys</div>
           
@@ -189,7 +189,7 @@ function SurveyCard({ survey }: { survey: Survey }) {
   return (
     <button
       onClick={handleClick}
-      className="group relative flex h-full min-h-[180px] flex-col gap-2 rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
+      className="group relative flex h-full min-h-[180px] flex-col gap-2 overflow-hidden rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
       style={{
         background: `linear-gradient(to bottom, ${providerColors.bg}, white)`,
         border: `1px solid ${providerColors.border}`,
@@ -233,7 +233,7 @@ function SurveyCard({ survey }: { survey: Survey }) {
       </div>
 
       {/* Content */}
-      <div className="mt-6 flex flex-1 flex-col gap-2">
+      <div className="mt-6 flex min-w-0 flex-1 flex-col gap-2 overflow-hidden">
         {/* Reward - large, dark color */}
         <div className="flex items-baseline gap-1">
           <span className="text-2xl font-bold leading-none" style={{ color: "#0F3D3A" }}>
