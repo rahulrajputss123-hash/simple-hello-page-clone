@@ -19,10 +19,18 @@ export const cpxResearchSdkAdapter: SdkOfferwallAdapter = {
     const secret = providerSecret(provider);
     const transId = field(payload, "trans_id");
     const providedHash = field(payload, "secure_hash");
+    const type = field(payload, "type"); // CPX sends type parameter (e.g., "complete", "chargeback")
 
     // A missing secret must never verify — secureEquals("", …) is false.
     const validSignature = secureEquals(md5Hex(`${transId}-${secret}`), providedHash);
-    const credited = validSignature && field(payload, "status") === "1";
+    
+    // Credit only if:
+    // 1. Valid signature
+    // 2. status === "1"
+    // 3. If type parameter is present, it must be "complete"
+    const statusOk = field(payload, "status") === "1";
+    const typeOk = !type || type === "complete"; // Allow if type is missing/empty OR equals "complete"
+    const credited = validSignature && statusOk && typeOk;
 
     const offerId = field(payload, "offer_id");
 

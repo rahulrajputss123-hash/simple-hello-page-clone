@@ -829,21 +829,23 @@ export async function assembleFeaturedImpl(
   // For network offers, we need to filter by country availability
   const [networkOffersData, manualRowsData, countryAvailability] = await Promise.all([
     // Network offers query - JOIN offer_providers for provider name
+    // Exclude offers that have active offer_tasks (network offer tasks)
     collected.size > 0
       ? supabaseAdmin
           .from("offers")
           .select(
-            "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, offer_providers!inner(name)" +
+            "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, offer_providers!inner(name), offer_tasks!left(is_active)" +
               imageCol(hasImageUrl),
           )
           .in("id", [...collected.keys()])
           .eq("is_active", true)
       : Promise.resolve({ data: [] }),
     // Manual featured offers query - JOIN offer_providers for provider name
+    // Exclude offers that have active offer_tasks (network offer tasks)
     supabaseAdmin
       .from("offers")
       .select(
-        "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, countries, admin_priority, sort_order, is_active, is_featured, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, devices, offer_providers(name)" +
+        "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, countries, admin_priority, sort_order, is_active, is_featured, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, devices, offer_providers(name), offer_tasks!left(is_active)" +
           imageCol(hasImageUrl),
       )
       .eq("source", "manual")
@@ -887,6 +889,11 @@ export async function assembleFeaturedImpl(
     .filter((o) => !o.expires_at || new Date(o.expires_at).getTime() > now)
     .filter((o) => hasValidReward(Number(o.reward_amount))) // Filter zero-reward offers
     .filter((o) => {
+      // Filter out offers with active offer_tasks (network offer tasks)
+      if (o.offer_tasks && o.offer_tasks.length > 0) {
+        const hasActiveTask = o.offer_tasks.some((task: any) => task.is_active === true);
+        if (hasActiveTask) return false;
+      }
       // Include offers available in this country OR offers with no availability data (global)
       return availableInCountry.has(o.id) || globalOfferIds.has(o.id);
     })
@@ -965,6 +972,14 @@ export async function assembleFeaturedImpl(
       return countries.length === 0 || countries.includes(country);
     })
     .filter((o) => hasValidReward(Number(o.reward_amount))) // Filter zero-reward offers
+    .filter((o) => {
+      // Filter out offers with active offer_tasks (network offer tasks)
+      if (o.offer_tasks && o.offer_tasks.length > 0) {
+        const hasActiveTask = o.offer_tasks.some((task: any) => task.is_active === true);
+        if (hasActiveTask) return false;
+      }
+      return true;
+    })
     .map((o) => ({
       id: o.id,
       external_offer_id: o.external_offer_id ?? null,
@@ -1244,7 +1259,7 @@ export async function getOfferByIdImpl(
 
   const { data: offer, error } = await supabaseAdmin
     .from("offers")
-    .select("*, offer_providers(slug, name, default_revenue_share)")
+    .select("*, offer_providers(slug, name, default_revenue_share), offer_tasks!left(is_active)")
     .eq("id", offerId)
     .eq("is_active", true)
     .maybeSingle();
@@ -1256,6 +1271,14 @@ export async function getOfferByIdImpl(
   
   if (!offer) {
     return null;
+  }
+
+  // Filter out offers with active offer_tasks (should not appear in normal offers list)
+  if ((offer as any).offer_tasks && (offer as any).offer_tasks.length > 0) {
+    const hasActiveTask = (offer as any).offer_tasks.some((task: any) => task.is_active === true);
+    if (hasActiveTask) {
+      return null;
+    }
   }
 
   // Extract provider info from join

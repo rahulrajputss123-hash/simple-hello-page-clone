@@ -40,9 +40,11 @@ export const theoremreachSdkAdapter: SdkOfferwallAdapter = {
     const txId = field(payload, "tx_id");
     const currencyUsd = field(payload, "currency");
     const providedHash = field(payload, "hash");
-    const reversal = field(payload, "reversal") === "true";
-    const debug = field(payload, "debug") === "true";
-    const screenout = field(payload, "screenout") === "true";
+    const reversal = field(payload, "reversal") === "true" || field(payload, "reversal") === true;
+    const debug = field(payload, "debug") === "true" || field(payload, "debug") === true;
+    // TheoremReach sends screenout as "1" (screened out) or "2" (quality terminate), not "true"
+    const screenout = field(payload, "screenout") === "1" || field(payload, "screenout") === 1 || field(payload, "screenout") === "2" || field(payload, "screenout") === 2;
+    // Profiler completions (profiler=1 or "1") should be treated as regular surveys, so we DON'T filter them out
 
     // Reconstruct the callback URL that TheoremReach signed
     // Format: https://cashgpt.in/api/public/offerwall/theoremreach?param1=val1&param2=val2 (excluding &hash=)
@@ -106,10 +108,11 @@ export const theoremreachSdkAdapter: SdkOfferwallAdapter = {
       };
     }
 
-    // Reversal: mark as reversed (generic pipeline handles this)
+    // Reversal: pass through with transaction ID so survey tasks can handle it
+    // (For normal wallet credit, this will be rejected by empty currencyAmount)
     if (reversal) {
       return {
-        providerTransactionId: "", // Empty signals rejection
+        providerTransactionId: txId,
         providerUserRef: userId,
         providerOfferId: field(payload, "offer_id") || undefined,
         currencyAmount: 0,

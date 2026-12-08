@@ -246,6 +246,10 @@ export async function processToroxPostback(
 
   // Note: Unlike gemiad, we don't reject inactive offers since user may have clicked before deactivation
 
+  // 8a. Check for active offer task (Network Offer Tasks feature)
+  const { getActiveOfferTask, processOfferTaskCompletion } = await import("@/lib/offer-tasks.server");
+  const offerTask = await getActiveOfferTask(offer.id);
+
   // 9. Validate user exists
   const userQuery = await supabaseAdmin
     .from("profiles")
@@ -266,7 +270,7 @@ export async function processToroxPostback(
   const events = Array.isArray(rawOfferData.events) ? rawOfferData.events : [];
   const isMultiEvent = events.length > 1;
   
-  // 10a. Calculate reward based on postback payout for multi-event or low-payout cases
+  // 10a. Calculate reward - offer task overrides normal reward calculation
   const networkPayout = Number(offer.network_payout) || 0;
   const postbackPayoutUsd = payoutAmount;
   const shouldUsePostbackPayout = isMultiEvent || (postbackPayoutUsd < networkPayout * 0.5);
@@ -274,7 +278,31 @@ export async function processToroxPostback(
   let reward: number;
   let creditReason: string;
   
-  if (shouldUsePostbackPayout) {
+  if (offerTask) {
+    // Network Offer Task: Use fixed reward from task, skip normal calculation
+    reward = Number(offerTask.reward_amount);
+    creditReason = `offer_task (fixed reward: $${reward})`;
+    
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "info",
+      source: "torox_feed_postback",
+      userId,
+      message: "Torox offer task completion - using fixed reward",
+      context: {
+        offerId: offer.id,
+        offerTaskId: offerTask.id,
+        externalOfferId,
+        conversionId,
+        event: event || null,
+        postbackPayout: postbackPayoutUsd,
+        networkPayout,
+        normalReward: offer.reward_amount,
+        taskReward: reward,
+        reason: creditReason,
+      },
+    });
+  } else if (shouldUsePostbackPayout) {
     // Guard path: Use postback payout with user revenue share
     const revenueShare = Number(offer.revenue_share) || (networkPayout > 0 ? offer.reward_amount / networkPayout : 0.8);
     const calculatedReward = Math.round(postbackPayoutUsd * revenueShare * 1000000) / 1000000; // 6 decimals
@@ -505,6 +533,20 @@ export async function processToroxPostback(
       conversionTs,
     },
   });
+
+  // 15a. Log offer task completion if applicable
+  if (offerTask) {
+    await processOfferTaskCompletion({
+      offerTaskId: offerTask.id,
+      offerId: offer.id,
+      userId,
+      offerClaimId: claimInsert.data.id,
+      networkPayoutUsd: postbackPayoutUsd,
+      rewardAmount: reward,
+      providerSlug: "torox",
+      externalLeadId: dedupKey,
+    });
+  }
 
   // 16. Pay referral milestone (non-fatal)
   try {

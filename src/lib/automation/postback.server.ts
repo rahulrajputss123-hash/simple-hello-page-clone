@@ -323,6 +323,228 @@ async function creditNormalReward(
 }
 
 /**
+ * Process a survey task postback.
+ * Survey tasks use quest tokens but credit a fixed reward instead of the provider payout.
+ * Completion is recorded in survey_task_completions with provider revenue logged.
+ */
+async function processSurveyTaskPostback(
+  provider: SdkOfferwallProvider,
+  req: PostbackRequest,
+  parsed: { providerTransactionId: string; providerUserRef: string; providerOfferId?: string; currencyAmount: number; raw: JsonObject },
+  userId: string,
+  surveyTaskId: string,
+  conversionId: string,
+  currencyAmount: number,
+  transactionKey: string,
+): Promise<PostbackResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db = supabaseAdmin as unknown as { from: (t: string) => any };
+
+  // Get survey task to get fixed reward amount
+  const { data: surveyTask } = await db
+    .from("survey_tasks")
+    .select("*")
+    .eq("id", surveyTaskId)
+    .maybeSingle();
+
+  if (!surveyTask || !surveyTask.is_active) {
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "error",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      referenceId: conversionId,
+      message: "Survey task not found or inactive",
+      context: { surveyTaskId, transactionKey },
+    });
+    return { ok: false, status: "rejected", reason: "survey_task_not_found" };
+  }
+
+  // Convert provider payout to USD for revenue tracking
+  const providerRevenueUsd = convertSdkCurrency(provider, currencyAmount);
+  const fixedRewardAmount = surveyTask.reward_amount;
+
+  // Check if this is a reversal (CPX type=chargeback or TheoremReach reversal=true)
+  const isReversal = parsed.raw?.type === "chargeback" || parsed.raw?.reversal === "true" || parsed.raw?.reversal === true;
+
+  if (isReversal) {
+    // Handle reversal: reverse the reward if it was previously credited
+    const { data: existingCompletion } = await db
+      .from("survey_task_completions")
+      .select("*")
+      .eq("network", surveyTask.network)
+      .eq("provider_transaction_id", transactionKey)
+      .eq("status", "completed")
+      .maybeSingle();
+
+    if (existingCompletion) {
+      // Reverse the reward
+      const { error: reverseError } = await supabaseAdmin
+        .from("user_transactions")
+        .insert({
+          user_id: userId,
+          type: "debit",
+          source: "survey_task_reversal",
+          amount: -fixedRewardAmount,
+          balance_after: 0, // Will be updated by trigger
+          description: `Survey task reversal: ${surveyTask.title}`,
+          metadata: {
+            survey_task_id: surveyTaskId,
+            survey_task_completion_id: existingCompletion.id,
+            provider_transaction_id: transactionKey,
+          } as never,
+        });
+
+      if (reverseError) {
+        await logAutomation({
+          eventType: "survey_task",
+          status: "error",
+          source: provider.slug,
+          providerId: provider.id,
+          userId,
+          referenceId: conversionId,
+          message: `Failed to reverse survey task reward: ${reverseError.message}`,
+          context: { surveyTaskId, transactionKey, fixedRewardAmount },
+        });
+      } else {
+        // Mark completion as reversed
+        await db
+          .from("survey_task_completions")
+          .update({ status: "reversed", reversed_at: new Date().toISOString() } as any)
+          .eq("id", existingCompletion.id);
+
+        await logAutomation({
+          eventType: "survey_task",
+          status: "success",
+          source: provider.slug,
+          providerId: provider.id,
+          userId,
+          referenceId: conversionId,
+          message: `Survey task reward reversed: $${fixedRewardAmount.toFixed(2)}`,
+          context: { surveyTaskId, transactionKey, fixedRewardAmount, providerRevenueUsd },
+        });
+      }
+    }
+
+    // Update conversion status to indicate reversal
+    await supabaseAdmin
+      .from("sdk_offerwall_conversions")
+      .update({ status: "reversed", reject_reason: "reversal", processed_at: new Date().toISOString() })
+      .eq("id", conversionId);
+
+    return { ok: true, status: "credited", reason: "reversal_processed", conversionId };
+  }
+
+  // Insert survey task completion (unique on network + provider_transaction_id)
+  const { data: completion, error: completionError } = await db
+    .from("survey_task_completions")
+    .insert({
+      user_id: userId,
+      survey_task_id: surveyTaskId,
+      network: surveyTask.network,
+      token: parsed.providerUserRef,
+      provider_transaction_id: transactionKey,
+      provider_revenue_usd: providerRevenueUsd,
+      reward_paid: fixedRewardAmount,
+      status: "completed",
+      completed_at: new Date().toISOString(),
+    } as any)
+    .select("id")
+    .maybeSingle();
+
+  if (completionError) {
+    // Likely duplicate on (network, provider_transaction_id)
+    await logAutomation({
+      eventType: "survey_task",
+      status: "warning",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      referenceId: conversionId,
+      message: "Duplicate survey task completion rejected",
+      context: { surveyTaskId, transactionKey },
+    });
+    return { ok: true, status: "duplicate", reason: "duplicate", conversionId };
+  }
+
+  if (!completion) {
+    await logAutomation({
+      eventType: "survey_task",
+      status: "error",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      referenceId: conversionId,
+      message: "Failed to insert survey task completion",
+      context: { surveyTaskId, transactionKey },
+    });
+    return { ok: false, status: "rejected", reason: "completion_insert_failed" };
+  }
+
+  // Credit fixed reward to user wallet
+  const { error: creditError } = await supabaseAdmin
+    .from("user_transactions")
+    .insert({
+      user_id: userId,
+      type: "credit",
+      source: "survey_task",
+      amount: fixedRewardAmount,
+      balance_after: 0, // Will be updated by trigger
+      description: `Survey task completed: ${surveyTask.title}`,
+      metadata: {
+        survey_task_id: surveyTaskId,
+        survey_task_completion_id: completion.id,
+        provider_transaction_id: transactionKey,
+        // NOTE: provider_revenue_usd is NOT included here (must remain admin-only)
+      } as never,
+    });
+
+  if (creditError) {
+    await logAutomation({
+      eventType: "survey_task",
+      status: "error",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      referenceId: conversionId,
+      message: `Failed to credit survey task reward: ${creditError.message}`,
+      context: { surveyTaskId, fixedRewardAmount },
+    });
+    return { ok: false, status: "rejected", reason: "credit_failed" };
+  }
+
+  // Update conversion status to "credited" with reward_amount
+  await supabaseAdmin
+    .from("sdk_offerwall_conversions")
+    .update({ 
+      status: "credited", 
+      reward_amount: fixedRewardAmount,
+      processed_at: new Date().toISOString() 
+    })
+    .eq("id", conversionId);
+
+  await logAutomation({
+    eventType: "survey_task",
+    status: "success",
+    source: provider.slug,
+    providerId: provider.id,
+    userId,
+    referenceId: conversionId,
+    message: `Survey task completed: ${surveyTask.title}`,
+    context: { 
+      surveyTaskId, 
+      fixedRewardAmount, 
+      providerRevenueUsd, 
+      transactionKey,
+      margin: fixedRewardAmount - providerRevenueUsd, // Revenue - reward = platform margin
+    },
+  });
+
+  return { ok: true, status: "credited", reward: fixedRewardAmount, conversionId };
+}
+
+/**
  * Process a postback where the user ref is a quest token (starts with "q_").
  * Quest tokens are generated by openQuestNetworkImpl and allow users to complete
  * offers inside network quests without crediting their wallet. The conversion
@@ -341,10 +563,10 @@ async function processQuestTokenPostback(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = supabaseAdmin as unknown as { from: (t: string) => any };
 
-  // Look up the token
+  // Look up the token - could be quest or survey task
   const { data: tokenData } = await db
     .from("quest_network_tokens")
-    .select("*, quest_sessions!inner(id, user_id, quest_key, status)")
+    .select("*, quest_sessions(id, user_id, quest_key, status)")
     .eq("token", token)
     .maybeSingle();
 
@@ -354,14 +576,38 @@ async function processQuestTokenPostback(
       status: "error",
       source: provider.slug,
       providerId: provider.id,
-      message: "Invalid quest token",
+      message: "Invalid quest/survey token",
       context: { token, params: req.params as JsonObject },
     });
     return { ok: false, status: "rejected", reason: "invalid_quest_token" };
   }
 
-  const session = tokenData.quest_sessions;
-  const userId = session.user_id;
+  // Determine token type: survey_task or quest
+  const isSurveyTask = tokenData.kind === "survey_task" && tokenData.survey_task_id;
+  
+  // For survey tasks, we don't have a quest_sessions join
+  let userId: string;
+  let session: { id: string; user_id: string; quest_key: string; status: string } | null = null;
+  
+  if (isSurveyTask) {
+    // Survey task token - get user_id directly from token
+    userId = tokenData.user_id;
+  } else {
+    // Quest token - get user_id from session
+    if (!tokenData.quest_sessions) {
+      await logAutomation({
+        eventType: "sdk_postback",
+        status: "error",
+        source: provider.slug,
+        providerId: provider.id,
+        message: "Quest token missing session",
+        context: { token, params: req.params as JsonObject },
+      });
+      return { ok: false, status: "rejected", reason: "invalid_quest_token" };
+    }
+    session = tokenData.quest_sessions;
+    userId = session.user_id;
+  }
 
   // Verify token provider matches postback provider
   if (tokenData.provider_id !== provider.id) {
@@ -370,7 +616,7 @@ async function processQuestTokenPostback(
       status: "error",
       source: provider.slug,
       providerId: provider.id,
-      message: "Quest token provider mismatch",
+      message: isSurveyTask ? "Survey task token provider mismatch" : "Quest token provider mismatch",
       context: { 
         token, 
         tokenProviderId: tokenData.provider_id, 
@@ -381,18 +627,20 @@ async function processQuestTokenPostback(
     return { ok: false, status: "rejected", reason: "invalid_quest_token" };
   }
 
-  // Verify session is still started
-  if (session.status !== "started") {
-    await logAutomation({
-      eventType: "sdk_postback",
-      status: "warning",
-      source: provider.slug,
-      providerId: provider.id,
-      userId,
-      message: `Quest session no longer active: ${session.status}`,
-      context: { token, sessionId: session.id, params: req.params as JsonObject },
-    });
-    return { ok: false, status: "rejected", reason: "quest_session_closed" };
+  // For quest tokens: verify session is still started
+  if (!isSurveyTask && session) {
+    if (session.status !== "started") {
+      await logAutomation({
+        eventType: "sdk_postback",
+        status: "warning",
+        source: provider.slug,
+        providerId: provider.id,
+        userId,
+        message: `Quest session no longer active: ${session.status}`,
+        context: { token, sessionId: session.id, params: req.params as JsonObject },
+      });
+      return { ok: false, status: "rejected", reason: "quest_session_closed" };
+    }
   }
 
   const expiresAt = new Date(tokenData.expires_at);
@@ -504,10 +752,38 @@ async function processQuestTokenPostback(
       source: provider.slug,
       providerId: provider.id,
       userId,
-      message: "Duplicate quest conversion rejected by unique constraint",
+      message: isSurveyTask ? "Duplicate survey task conversion rejected by unique constraint" : "Duplicate quest conversion rejected by unique constraint",
       context: { transactionId: transactionKey },
     });
     return { ok: true, status: "duplicate", reason: "duplicate" };
+  }
+
+  // ========== SURVEY TASK BRANCH ==========
+  if (isSurveyTask) {
+    return await processSurveyTaskPostback(
+      provider,
+      req,
+      parsed,
+      userId,
+      tokenData.survey_task_id,
+      conversion.id,
+      currencyAmount,
+      transactionKey,
+    );
+  }
+
+  // ========== QUEST BRANCH (original logic) ==========
+  if (!session) {
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "error",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      message: "Quest token missing session data",
+      context: { token, params: req.params as JsonObject },
+    });
+    return { ok: false, status: "rejected", reason: "invalid_quest_token" };
   }
 
   // Get quest to check min_qualifying_usd, step rewards, and credit_offer_reward flag

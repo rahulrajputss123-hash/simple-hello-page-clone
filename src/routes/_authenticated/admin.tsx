@@ -56,6 +56,8 @@ import { OffersManager } from "@/components/admin/OffersManager";
 import { PremiumOnboardingManager } from "@/components/admin/PremiumOnboardingManager";
 import { QuestsManager } from "@/components/admin/QuestsManager";
 import { TasksManager } from "@/components/admin/TasksManager";
+import { SurveyTasksManager } from "@/components/admin/SurveyTasksManager";
+import { OfferTasksManager } from "@/components/admin/OfferTasksManager";
 import { BannersManager } from "@/components/admin/BannersManager";
 import { ClaimProofPreview } from "@/components/admin/ClaimProofPreview";
 import { SdkOfferwallManager } from "@/components/admin/SdkOfferwallManager";
@@ -127,6 +129,8 @@ type TabKey =
   | "offers"
   | "quests"
   | "tasks"
+  | "survey_tasks"
+  | "offer_tasks"
   | "banners"
   | "onboarding"
   | "withdrawals"
@@ -623,6 +627,8 @@ function AdminPage() {
       ["offers", "Offers"],
       ["quests", "Quests"],
       ["tasks", "Tasks"],
+      ["survey_tasks", "Survey Tasks"],
+      ["offer_tasks", "Offer Tasks"],
       ["banners", "Banners"],
       ["onboarding", "Onboarding"],
     ],
@@ -1073,6 +1079,20 @@ function AdminPage() {
       )}
 
       {tab === "tasks" && <TasksManager />}
+
+      {tab === "survey_tasks" && (
+        <>
+          <SectionTitle>Survey Tasks</SectionTitle>
+          <SurveyTasksManager />
+        </>
+      )}
+
+      {tab === "offer_tasks" && (
+        <>
+          <SectionTitle>Offer Tasks</SectionTitle>
+          <OfferTasksManager />
+        </>
+      )}
 
       {tab === "quests" && (
         <>
