@@ -37,7 +37,7 @@ import { useAuth } from "@/lib/auth";
 import { formatReward } from "@/lib/format-reward";
 import { listActiveCampaigns, listMySubmissions } from "@/lib/marketplace.functions";
 import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.user";
-import { getActiveOfferTasks } from "@/lib/offer-tasks.functions";
+import { getActiveOfferTasks, validateOfferTaskEligibility } from "@/lib/offer-tasks.functions";
 import { useOfferActions } from "@/lib/offers/useOfferActions";
 import { cn } from "@/lib/utils";
 
@@ -272,11 +272,21 @@ type OfferTaskCardProps = {
 const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) {
   const { session } = useAuth();
   const { startClaim } = useOfferActions();
+  const validateEligibility = useServerFn(validateOfferTaskEligibility);
   const [starting, setStarting] = useState(false);
 
   const handleStart = async () => {
     setStarting(true);
     try {
+      // Validate eligibility on server before starting
+      const validation = await validateEligibility({ data: { taskId: task.id } });
+      
+      if (validation.error) {
+        toast.error(validation.error);
+        setStarting(false);
+        return;
+      }
+
       // Use existing offer click flow from useOfferActions
       startClaim.mutate(
         {

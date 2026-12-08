@@ -146,14 +146,27 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((data: unknown) => data as {})
   .handler(async ({ context }) => {
-    // Get user's country and device from profile or IP
+    // Determine user's country using same logic as existing offer code:
+    // 1. Try detectCountryFromRequest() (from request headers)
+    // 2. Fall back to getUserCountry(userId) (from profile)
+    const { detectCountryFromRequest } = await import("./offers/geo.server");
+    const { getUserCountry } = await import("./profile.server");
+
+    let userCountry = detectCountryFromRequest();
+    let countrySource: "header" | "profile" | "none" = userCountry ? "header" : "none";
+
+    if (!userCountry) {
+      userCountry = await getUserCountry(context.userId);
+      countrySource = userCountry ? "profile" : "none";
+    }
+
+    // Get user's device from profile
     const { data: profile } = await context.supabase
       .from("profiles")
-      .select("country, device_type")
+      .select("device_type")
       .eq("id", context.userId)
       .maybeSingle();
 
-    const userCountry = profile?.country || null;
     const userDevice = profile?.device_type || null;
 
     // Fetch all active offer tasks with offer details
@@ -209,9 +222,49 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
         // Check if already completed
         if (completedOfferIds.has(offer.id)) return false;
 
-        // Check geo restrictions (empty array or null = worldwide)
-        if (offer.countries && offer.countries.length > 0 && userCountry) {
-          if (!offer.countries.includes(userCountry)) return false;
+        // Check geo restrictions
+        // Rule: empty/null countries array = worldwide (allowed for everyone)
+        //       otherwise user's country (uppercase) must be in the array
+        //       if user country is unknown (null) and offer has restricted list, HIDE (fail closed)
+        const offerCountries = offer.countries;
+        const hasCountryRestriction = Array.isArray(offerCountries) && offerCountries.length > 0;
+
+        if (hasCountryRestriction) {
+          // Offer has country restrictions
+          if (!userCountry) {
+            // User country unknown + restricted offer = hide
+            console.log("[offer-tasks] geo", {
+              taskId: task.id,
+              offerCountries,
+              userCountry: null,
+              source: countrySource,
+              shown: false,
+            });
+            return false;
+          }
+
+          // Check if user's country (uppercase) is in the allowed list
+          const userCountryUpper = userCountry.toUpperCase();
+          const allowed = offerCountries.includes(userCountryUpper);
+
+          console.log("[offer-tasks] geo", {
+            taskId: task.id,
+            offerCountries,
+            userCountry: userCountryUpper,
+            source: countrySource,
+            shown: allowed,
+          });
+
+          if (!allowed) return false;
+        } else {
+          // No country restriction = worldwide
+          console.log("[offer-tasks] geo", {
+            taskId: task.id,
+            offerCountries: offerCountries || [],
+            userCountry: userCountry || null,
+            source: countrySource,
+            shown: true,
+          });
         }
 
         // Check device restrictions (empty array or null = all devices)
@@ -246,6 +299,137 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
       }));
 
     return eligibleTasks;
+  });
+
+/**
+ * Validate offer task eligibility before starting
+ * Returns error string if ineligible, null if eligible
+ * This runs on the server when user clicks Start to prevent hidden tasks from being started via API
+ */
+const validateOfferTaskEligibilitySchema = z.object({
+  taskId: z.string(),
+});
+
+export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => validateOfferTaskEligibilitySchema.parse(data))
+  .handler(async ({ context, data }) => {
+    // Determine user's country using same logic as getActiveOfferTasks
+    const { detectCountryFromRequest } = await import("./offers/geo.server");
+    const { getUserCountry } = await import("./profile.server");
+
+    let userCountry = detectCountryFromRequest();
+    let countrySource: "header" | "profile" | "none" = userCountry ? "header" : "none";
+
+    if (!userCountry) {
+      userCountry = await getUserCountry(context.userId);
+      countrySource = userCountry ? "profile" : "none";
+    }
+
+    // Get user's device from profile
+    const { data: profile } = await context.supabase
+      .from("profiles")
+      .select("device_type")
+      .eq("id", context.userId)
+      .maybeSingle();
+
+    const userDevice = profile?.device_type || null;
+
+    // Fetch task with offer details
+    const { data: task, error } = await db
+      .from("offer_tasks")
+      .select(`
+        *,
+        offers (
+          id,
+          countries,
+          devices,
+          expires_at,
+          is_active
+        )
+      `)
+      .eq("id", data.taskId)
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (error) throw new Error(error.message);
+    if (!task) return { error: "Task not found or inactive" };
+
+    const offer = task.offers;
+    if (!offer) return { error: "Offer not found" };
+
+    // Check if offer is active
+    if (!offer.is_active) {
+      return { error: "Offer is no longer active" };
+    }
+
+    // Check if expired
+    if (offer.expires_at && new Date(offer.expires_at) < new Date()) {
+      return { error: "Offer has expired" };
+    }
+
+    // Check if already completed
+    const { data: existingClaim } = await context.supabase
+      .from("offer_claims")
+      .select("id")
+      .eq("user_id", context.userId)
+      .eq("offer_id", offer.id)
+      .eq("status", "approved")
+      .maybeSingle();
+
+    if (existingClaim) {
+      return { error: "You have already completed this offer" };
+    }
+
+    // Check geo restrictions
+    const offerCountries = offer.countries;
+    const hasCountryRestriction = Array.isArray(offerCountries) && offerCountries.length > 0;
+
+    if (hasCountryRestriction) {
+      if (!userCountry) {
+        console.log("[offer-tasks] start validation", {
+          taskId: data.taskId,
+          offerCountries,
+          userCountry: null,
+          source: countrySource,
+          allowed: false,
+          reason: "unknown country with restrictions",
+        });
+        return { error: "This offer is not available in your region" };
+      }
+
+      const userCountryUpper = userCountry.toUpperCase();
+      const allowed = offerCountries.includes(userCountryUpper);
+
+      console.log("[offer-tasks] start validation", {
+        taskId: data.taskId,
+        offerCountries,
+        userCountry: userCountryUpper,
+        source: countrySource,
+        allowed,
+      });
+
+      if (!allowed) {
+        return { error: "This offer is not available in your region" };
+      }
+    }
+
+    // Check device restrictions
+    if (offer.devices && offer.devices.length > 0 && userDevice) {
+      const normalizedDevices = offer.devices.map((d: string) => d.toLowerCase());
+      const normalizedUserDevice = userDevice.toLowerCase();
+
+      const matches =
+        normalizedDevices.includes(normalizedUserDevice) ||
+        (normalizedUserDevice === "android" && normalizedDevices.includes("mobile")) ||
+        (normalizedUserDevice === "ios" && normalizedDevices.includes("mobile"));
+
+      if (!matches) {
+        return { error: "This offer is not available on your device" };
+      }
+    }
+
+    return { error: null };
   });
 
 /**
