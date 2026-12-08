@@ -37,6 +37,8 @@ import { useAuth } from "@/lib/auth";
 import { formatReward } from "@/lib/format-reward";
 import { listActiveCampaigns, listMySubmissions } from "@/lib/marketplace.functions";
 import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.user";
+import { getActiveOfferTasks } from "@/lib/offer-tasks.functions";
+import { useOfferActions } from "@/lib/offers/useOfferActions";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/task")({
@@ -251,11 +253,94 @@ const SurveyTaskCard = memo(function SurveyTaskCard({ task }: SurveyTaskCardProp
   );
 });
 
+type OfferTaskCardProps = {
+  task: {
+    id: string;
+    offer_id: string;
+    title: string;
+    description: string | null;
+    icon: string | null;
+    image_url: string | null;
+    reward_amount: number;
+    click_url: string | null;
+    external_offer_id: string | null;
+    provider_slug: string | null;
+    provider_name: string | null;
+  };
+};
+
+const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) {
+  const { session } = useAuth();
+  const { startClaim } = useOfferActions();
+  const [starting, setStarting] = useState(false);
+
+  const handleStart = async () => {
+    setStarting(true);
+    try {
+      // Use existing offer click flow from useOfferActions
+      startClaim.mutate(
+        {
+          id: task.offer_id,
+          click_url: task.click_url,
+          provider_slug: task.provider_slug,
+          external_offer_id: task.external_offer_id,
+          payout_mode: "auto_postback" as const,
+        },
+        {
+          onSuccess: () => {
+            toast.success("Offer opened in new tab");
+          },
+          onError: (error) => {
+            toast.error(error instanceof Error ? error.message : "Failed to start offer");
+          },
+          onSettled: () => {
+            setStarting(false);
+          },
+        },
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to start offer");
+      setStarting(false);
+    }
+  };
+
+  return (
+    <div className="surface-card p-4" data-testid={`offer-task-card-${task.id}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap gap-1.5">
+          <span className="inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2 py-1 text-[10px] font-bold text-purple-600 dark:text-purple-400">
+            <ShieldCheck className="size-3" />
+            Auto Offer
+          </span>
+        </div>
+        <div className="shrink-0 text-right">
+          <p className="text-amount text-xl leading-none text-gold-dark">
+            {formatReward(task.reward_amount)}
+          </p>
+          <p className="mt-1 text-[10px] text-muted-foreground">{task.provider_name || "Network"}</p>
+        </div>
+      </div>
+      <div className="mt-4">
+        <p className="font-bold">{task.title}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {task.description || "Complete this network offer for a fixed reward. No proof required."}
+        </p>
+      </div>
+      <div className="mt-4">
+        <Button className="w-full" variant="default" disabled={starting} onClick={handleStart}>
+          {starting ? "Starting..." : "Start Offer"}
+        </Button>
+      </div>
+    </div>
+  );
+});
+
 function MicrotasksPage() {
   const { session } = useAuth();
   const fetchCampaigns = useServerFn(listActiveCampaigns);
   const fetchSubmissions = useServerFn(listMySubmissions);
   const fetchSurveyTasks = useServerFn(getSurveyTasks);
+  const fetchOfferTasks = useServerFn(getActiveOfferTasks);
 
   const campaigns = useQuery({
     queryKey: ["active-campaigns", session?.user.id],
@@ -272,6 +357,12 @@ function MicrotasksPage() {
   const surveyTasks = useQuery({
     queryKey: ["survey-tasks"],
     queryFn: () => fetchSurveyTasks({}),
+    staleTime: 60_000,
+  });
+
+  const offerTasks = useQuery({
+    queryKey: ["offer-tasks"],
+    queryFn: () => fetchOfferTasks({}),
     staleTime: 60_000,
   });
 
@@ -491,6 +582,33 @@ function MicrotasksPage() {
             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {surveyTasks.data.map((task) => (
                 <SurveyTaskCard key={task.id} task={task} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Offer Tasks Section */}
+      {offerTasks.data && offerTasks.data.length > 0 && (
+        <>
+          <div className="mt-5">
+            <SectionHeading
+              variant="ribbon"
+              icon={Grid2X2}
+              iconSrc="/icons/icon-offers.webp"
+              title="Network Offers"
+              subtitle="Complete partner offers with fixed rewards — no proof required"
+            />
+          </div>
+          
+          {offerTasks.isPending ? (
+            <div className="mt-3 space-y-3">
+              <Skeleton className="h-32 rounded-2xl" />
+            </div>
+          ) : (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {offerTasks.data.map((task) => (
+                <OfferTaskCard key={task.id} task={task} />
               ))}
             </div>
           )}
