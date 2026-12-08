@@ -3,7 +3,7 @@
  */
 
 import { createServerFn } from "@tanstack/react-start";
-import { requireUser } from "./auth.server";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { listActiveSurveyTasks, canStartSurveyTask, startSurveyTask } from "./survey-tasks.server";
 import { z } from "zod";
 
@@ -14,15 +14,15 @@ export const getSurveyTasks = createServerFn({ method: "POST" })
   });
 
 export const checkSurveyTaskEligibility = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator((data: unknown) => z.object({ taskId: z.string() }).parse(data))
   .handler(async ({ context, data }) => {
-    const user = await requireUser(context);
-    return await canStartSurveyTask(user.id, data.taskId);
+    return await canStartSurveyTask(context.userId, data.taskId);
   });
 
 export const startSurveyTaskFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator((data: unknown) => z.object({ taskId: z.string() }).parse(data))
   .handler(async ({ context, data }) => {
-    const user = await requireUser(context);
-    return await startSurveyTask(user.id, data.taskId);
+    return await startSurveyTask(context.userId, data.taskId);
   });

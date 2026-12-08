@@ -4,16 +4,18 @@
 
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { requireAdmin } from "./auth.server";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabaseAdmin as unknown as { from: (t: string) => any };
 
 export const listSurveyTasks = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator((data: unknown) => data as {})
   .handler(async ({ context }) => {
-    await requireAdmin(context);
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
 
     const { data, error } = await db
       .from("survey_tasks")
@@ -51,9 +53,11 @@ const saveSurveyTaskSchema = z.object({
 });
 
 export const saveSurveyTask = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator((data: unknown) => saveSurveyTaskSchema.parse(data))
   .handler(async ({ context, data }) => {
-    await requireAdmin(context);
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
 
     const payload = {
       title: data.title,
@@ -82,9 +86,11 @@ export const saveSurveyTask = createServerFn({ method: "POST" })
   });
 
 export const toggleSurveyTask = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator((data: unknown) => z.object({ id: z.string(), isActive: z.boolean() }).parse(data))
   .handler(async ({ context, data }) => {
-    await requireAdmin(context);
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
 
     const { error } = await db
       .from("survey_tasks")
@@ -97,9 +103,11 @@ export const toggleSurveyTask = createServerFn({ method: "POST" })
   });
 
 export const deleteSurveyTask = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator((data: unknown) => z.object({ id: z.string() }).parse(data))
   .handler(async ({ context, data }) => {
-    await requireAdmin(context);
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
 
     const { error } = await db
       .from("survey_tasks")
