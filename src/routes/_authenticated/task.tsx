@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -13,6 +14,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Star,
+  FileText,
 } from "lucide-react";
 import {
   memo,
@@ -23,6 +25,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { toast } from "sonner";
 
 import { AppBottomSheet } from "@/components/AppBottomSheet";
 import { AppShell } from "@/components/AppShell";
@@ -33,6 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/lib/auth";
 import { formatReward } from "@/lib/format-reward";
 import { listActiveCampaigns, listMySubmissions } from "@/lib/marketplace.functions";
+import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.client";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/task")({
@@ -158,10 +162,100 @@ const TaskCard = memo(function TaskCard({ campaign }: TaskCardProps) {
   );
 });
 
+type SurveyTaskCardProps = { 
+  task: { 
+    id: string; 
+    title: string; 
+    network: string; 
+    reward_amount: number; 
+    daily_limit: number; 
+  }; 
+};
+
+const SurveyTaskCard = memo(function SurveyTaskCard({ task }: SurveyTaskCardProps) {
+  const startTask = useServerFn(startSurveyTaskFn);
+  const checkEligibility = useServerFn(checkSurveyTaskEligibility);
+  const [starting, setStarting] = useState(false);
+  const [limitReached, setLimitReached] = useState(false);
+
+  const handleStart = async () => {
+    setStarting(true);
+    try {
+      // Check eligibility first
+      const eligibility = await checkEligibility({ data: { taskId: task.id } });
+      if (!eligibility.allowed) {
+        if (eligibility.reason === "Daily limit reached") {
+          setLimitReached(true);
+          toast.error(`Daily limit reached (${eligibility.completionsToday}/${eligibility.dailyLimit})`);
+        } else {
+          toast.error(eligibility.reason || "Cannot start survey task");
+        }
+        return;
+      }
+
+      // Start the task
+      const result = await startTask({ data: { taskId: task.id } });
+      if (result.url) {
+        window.open(result.url, "_blank");
+        toast.success("Survey opened in new tab");
+      } else {
+        toast.error(result.error || "Failed to start survey");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to start survey");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <div className="surface-card p-4" data-testid={`survey-task-card-${task.id}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap gap-1.5">
+          <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/20 px-2 py-1 text-[10px] font-bold text-blue-600 dark:text-blue-400">
+            <FileText className="size-3" />
+            Auto Survey
+          </span>
+          {task.daily_limit > 0 && (
+            <span className="inline-flex items-center rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
+              Limit: {task.daily_limit}/day
+            </span>
+          )}
+        </div>
+        <div className="shrink-0 text-right">
+          <p className="text-amount text-xl leading-none text-gold-dark">
+            {formatReward(task.reward_amount)}
+          </p>
+          <p className="mt-1 text-[10px] text-muted-foreground">
+            {task.network === "cpx" ? "CPX" : "TheoremReach"}
+          </p>
+        </div>
+      </div>
+      <div className="mt-4">
+        <p className="font-bold">{task.title}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Complete surveys and earn a fixed reward. No proof required.
+        </p>
+      </div>
+      <div className="mt-4">
+        <Button
+          className="w-full"
+          variant="default"
+          disabled={starting || limitReached}
+          onClick={handleStart}
+        >
+          {starting ? "Starting..." : limitReached ? "Limit Reached" : "Start Survey"}
+        </Button>
+      </div>
+    </div>
+  );
+});
+
 function MicrotasksPage() {
   const { session } = useAuth();
   const fetchCampaigns = useServerFn(listActiveCampaigns);
   const fetchSubmissions = useServerFn(listMySubmissions);
+  const fetchSurveyTasks = useServerFn(getSurveyTasks);
 
   const campaigns = useQuery({
     queryKey: ["active-campaigns", session?.user.id],
@@ -173,6 +267,12 @@ function MicrotasksPage() {
     queryKey: ["my-submissions", session?.user.id],
     queryFn: () => fetchSubmissions({}),
     enabled: Boolean(session),
+  });
+
+  const surveyTasks = useQuery({
+    queryKey: ["survey-tasks"],
+    queryFn: () => fetchSurveyTasks({}),
+    staleTime: 60_000,
   });
 
   const listRef = useRef<HTMLOListElement>(null);
@@ -369,6 +469,33 @@ function MicrotasksPage() {
           )}
         </button>
       </div>
+
+      {/* Survey Tasks Section */}
+      {surveyTasks.data && surveyTasks.data.length > 0 && (
+        <>
+          <div className="mt-5">
+            <SectionHeading
+              variant="ribbon"
+              icon={FileText}
+              iconSrc="/icons/icon-task-checklist.webp"
+              title="Quick Surveys"
+              subtitle="Complete surveys instantly — no proof required"
+            />
+          </div>
+          
+          {surveyTasks.isPending ? (
+            <div className="mt-3 space-y-3">
+              <Skeleton className="h-32 rounded-2xl" />
+            </div>
+          ) : (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {surveyTasks.data.map((task) => (
+                <SurveyTaskCard key={task.id} task={task} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
 
       <div ref={listRef} className="mt-5 flex items-end justify-between">
         <SectionHeading
