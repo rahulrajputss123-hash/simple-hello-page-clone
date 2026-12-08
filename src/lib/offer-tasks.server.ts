@@ -5,7 +5,7 @@
  * Admin CRUD and user functions are in offer-tasks.functions.ts (callable from routes).
  */
 
-import { supabaseAdmin } from "@/integrations/supabase/server";
+import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Database } from "@/integrations/supabase/types";
 
 type OfferTask = Database["public"]["Tables"]["offer_tasks"]["Row"];
