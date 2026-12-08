@@ -36,7 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/lib/auth";
 import { formatReward } from "@/lib/format-reward";
 import { listActiveCampaigns, listMySubmissions } from "@/lib/marketplace.functions";
-import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.client";
+import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.user";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/task")({
