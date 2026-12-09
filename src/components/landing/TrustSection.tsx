@@ -1,6 +1,7 @@
 import { Star } from "lucide-react";
 
 import { useCountUpOnVisible } from "@/hooks/useCountUp";
+import { useSimulatedCommunity } from "@/hooks/useSimulatedStats";
 import { AVATAR_OPTIONS, avatarById } from "@/lib/onboarding/premium";
 import { TESTIMONIALS } from "@/components/landing/landing-data";
 
@@ -26,7 +27,8 @@ function StarRow({ className = "" }: { className?: string }) {
  * the faces here are the same ones users meet in the product.
  */
 export function TrustSection() {
-  const communityStat = useCountUpOnVisible(50000);
+  const communityCount = useSimulatedCommunity();
+  const communityStat = useCountUpOnVisible(communityCount);
 
   return (
     <section data-testid="trust-section" aria-labelledby="trust-heading">

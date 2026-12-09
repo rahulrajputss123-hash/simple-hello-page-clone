@@ -29,6 +29,7 @@ import { StoreButtons, StoreDialog } from "@/components/landing/StoreButtons";
 import { useStoreDialog } from "@/components/landing/useStoreDialog";
 import { useAuth } from "@/lib/auth";
 import { useCountUpOnVisible } from "@/hooks/useCountUp";
+import { useSimulatedCommunity, useSimulatedReviews } from "@/hooks/useSimulatedStats";
 import { completeOnboarding } from "@/lib/coinquest.functions";
 import { getDeviceId } from "@/lib/ads";
 import { AVATAR_OPTIONS } from "@/lib/onboarding/premium";
@@ -76,7 +77,9 @@ function HomePage() {
   const queryClient = useQueryClient();
   const save = useServerFn(completeOnboarding);
   const autoOnboarded = useRef(false);
-  const communityStat = useCountUpOnVisible(50000);
+  const communityCount = useSimulatedCommunity();
+  const reviewsCount = useSimulatedReviews();
+  const communityStat = useCountUpOnVisible(communityCount);
   const storeDialog = useStoreDialog();
   // Marketplace preview: advertiser mode swaps the Home content for the dashboard.
   // Local state only — see src/lib/marketplace/role.tsx.
@@ -328,7 +331,9 @@ function HomePage() {
                     ))}
                   </span>
                   <span className="text-sm font-semibold text-foreground">4.9/5</span>
-                  <span className="text-xs text-muted-foreground">from 1,200+ reviews</span>
+                  <span className="text-xs text-muted-foreground">
+                    from {reviewsCount.toLocaleString()}+ reviews
+                  </span>
                 </div>
               </div>
 
