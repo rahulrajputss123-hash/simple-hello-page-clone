@@ -46,7 +46,7 @@ function getIncrementPerUpdate(config: StatConfig): number {
  * This ensures consistent growth even if localStorage is cleared
  */
 function getBaseValueForToday(config: StatConfig): number {
-  const LAUNCH_DATE = new Date("2024-01-01").getTime(); // Set your app launch date
+  const LAUNCH_DATE = new Date("2026-12-01").getTime(); // App launch date (December 1, 2026)
   const now = Date.now();
   const daysElapsed = Math.floor((now - LAUNCH_DATE) / (24 * 60 * 60 * 1000));
 
