@@ -33,8 +33,9 @@ export function appendAffSub4(
 ): string | null {
   // SAFETY: Quest tokens must NEVER be used in normal offer clicks
   // Quest tokens (format: "q_" + random chars) are only for quest-specific offer opens
-  if (userId?.startsWith("q_")) {
-    console.error(`[click-url] Quest token blocked in normal offer click: ${userId.slice(0, 10)}...`);
+  // Survey task tokens (format: "st_" + random chars) are only for survey task opens
+  if (userId?.startsWith("q_") || userId?.startsWith("st_")) {
+    console.error(`[click-url] Quest/survey token blocked in normal offer click: ${userId.slice(0, 10)}...`);
     return null;
   }
 

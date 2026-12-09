@@ -12,8 +12,9 @@ import { startActiveTimeGrace } from "@/lib/quests.functions";
 function buildOfferwallUrl(slug: string, appId: string, userId: string): string | null {
   // SAFETY: Quest tokens must NEVER be used in normal offerwall clicks
   // Quest tokens (format: "q_" + random chars) are only for quest-specific network opens
-  if (userId.startsWith("q_")) {
-    console.error(`[offerwall] Quest token blocked in normal offerwall URL: ${userId.slice(0, 10)}...`);
+  // Survey task tokens (format: "st_" + random chars) are only for survey task opens
+  if (userId.startsWith("q_") || userId.startsWith("st_")) {
+    console.error(`[offerwall] Quest/survey token blocked in normal offerwall URL: ${userId.slice(0, 10)}...`);
     return null;
   }
 
