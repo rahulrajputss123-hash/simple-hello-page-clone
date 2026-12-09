@@ -2245,7 +2245,7 @@ export async function openQuestNetworkImpl(
  * Build offerwall URL with quest token as user ID.
  * Mirrors the logic in OfferwallSlot/buildOfferwallUrl using correct provider schema.
  */
-async function buildQuestOfferwallUrl(token: string, provider: any): Promise<string> {
+export async function buildQuestOfferwallUrl(token: string, provider: any): Promise<string> {
   const slug = provider.slug;
   const appId = provider.app_id;
 

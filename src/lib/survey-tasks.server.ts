@@ -118,10 +118,10 @@ export async function startSurveyTaskImpl(
     return { error: "Task not found or inactive" };
   }
 
-  // Map network to provider slug
+  // Map network to provider slug (survey_tasks stores "cpx" or "theoremreach")
   const providerSlug = task.network === "cpx" ? "cpxresearch" : "theoremreach";
 
-  // Get provider
+  // Get provider from sdk_offerwall_providers
   const { data: provider, error: providerError } = await db
     .from("sdk_offerwall_providers")
     .select("*")
@@ -130,8 +130,8 @@ export async function startSurveyTaskImpl(
     .maybeSingle();
 
   if (providerError || !provider) {
-    console.error(`[survey tasks] Provider ${providerSlug} not found:`, providerError);
-    return { error: "Survey provider not available" };
+    console.error(`[survey tasks] Provider ${providerSlug} not found or disabled:`, providerError);
+    return { error: `Survey provider "${providerSlug}" not available` };
   }
 
   // Create or reuse token (one token per user+task+provider) using upsert
@@ -165,16 +165,15 @@ export async function startSurveyTaskImpl(
     return { error: "Failed to create survey token" };
   }
 
-  // Build offerwall URL with token as user ID
-  const baseUrl = provider.base_url || provider.url;
-  if (!baseUrl) {
-    return { error: "Provider URL not configured" };
+  // Build offerwall URL using the existing buildQuestOfferwallUrl function
+  try {
+    const { buildQuestOfferwallUrl } = await import("./quests.server");
+    const url = await buildQuestOfferwallUrl(token, provider);
+    return { url };
+  } catch (err) {
+    console.error(`[survey tasks] Failed to build URL for provider ${providerSlug}:`, err);
+    return { error: `Failed to generate survey URL for "${providerSlug}"` };
   }
-
-  // Replace {user_id} placeholder with token
-  const url = baseUrl.replace("{user_id}", encodeURIComponent(token));
-
-  return { url };
 }
 
 /**
