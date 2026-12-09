@@ -1799,9 +1799,10 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
   // ========== END TEST-ONLY HANDLING ==========
   
   // ========== NETWORK QUEST TOKEN HANDLING ==========
-  // If the user ref starts with "q_", it's a quest token, not a real user ID.
+  // If the user ref starts with "q_" (quest) or "st_" (survey task), it's a token, not a real user ID.
   // Quest tokens let users complete offers inside quests without crediting their wallet.
-  const isQuestToken = parsed.providerUserRef.startsWith("q_");
+  // Survey task tokens let users complete surveys for survey tasks.
+  const isQuestToken = parsed.providerUserRef.startsWith("q_") || parsed.providerUserRef.startsWith("st_");
   
   if (isQuestToken) {
     return await processQuestTokenPostback(provider, req, parsed, auth, currencyAmount);
