@@ -187,6 +187,7 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
           is_active,
           click_url,
           external_offer_id,
+          payout_mode,
           offer_providers (slug, name)
         )
       `)
@@ -295,6 +296,7 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
         external_offer_id: task.offers.external_offer_id,
         provider_slug: task.offers.offer_providers?.slug,
         provider_name: task.offers.offer_providers?.name,
+        payout_mode: task.offers.payout_mode,
         expires_at: task.offers.expires_at,
       }));
 
