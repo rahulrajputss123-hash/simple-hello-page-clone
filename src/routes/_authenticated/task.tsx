@@ -39,6 +39,10 @@ import { listActiveCampaigns, listMySubmissions } from "@/lib/marketplace.functi
 import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.user";
 import { getActiveOfferTasks, validateOfferTaskEligibility } from "@/lib/offer-tasks.functions";
 import { useOfferActions } from "@/lib/offers/useOfferActions";
+import { trackOfferClick } from "@/lib/offers.functions";
+import { getToroxClickUrl } from "@/lib/offers/torox.functions";
+import { appendAffSub4 } from "@/lib/offers/click-url";
+import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/task")({
@@ -266,13 +270,16 @@ type OfferTaskCardProps = {
     external_offer_id: string | null;
     provider_slug: string | null;
     provider_name: string | null;
+    payout_mode: string | null;
   };
 };
 
 const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) {
   const { session } = useAuth();
-  const { startClaim } = useOfferActions();
+  const { claimOffer } = useOfferActions();
   const validateEligibility = useServerFn(validateOfferTaskEligibility);
+  const trackClick = useServerFn(trackOfferClick);
+  const getToroxUrl = useServerFn(getToroxClickUrl);
   const [starting, setStarting] = useState(false);
 
   const handleStart = async () => {
@@ -287,27 +294,57 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
         return;
       }
 
-      // Use existing offer click flow from useOfferActions
-      startClaim.mutate(
-        {
-          id: task.offer_id,
-          click_url: task.click_url,
-          provider_slug: task.provider_slug,
-          external_offer_id: task.external_offer_id,
-          payout_mode: "auto_postback" as const,
-        },
-        {
-          onSuccess: () => {
-            toast.success("Offer opened in new tab");
+      // Auto-postback offers: only open tracking link, never create a claim
+      // Follow the same flow as OfferDetailsView handlePrimaryAction
+      
+      if (task.provider_slug === "torox" && task.click_url?.startsWith(TOROX_CLICK_URL_SENTINEL)) {
+        // Torox special handling - use claimOffer mutation which handles getToroxUrl
+        claimOffer.mutate(
+          {
+            offerId: task.offer_id,
+            proofUrl: null,
+            hasClickUrl: true,
+            clickUrl: task.click_url,
+            provider_slug: task.provider_slug,
+            external_offer_id: task.external_offer_id,
           },
-          onError: (error) => {
-            toast.error(error instanceof Error ? error.message : "Failed to start offer");
-          },
-          onSettled: () => {
-            setStarting(false);
-          },
-        },
-      );
+          {
+            onSuccess: () => {
+              toast.success("Offer opened in new tab");
+            },
+            onError: (error) => {
+              toast.error(error instanceof Error ? error.message : "Failed to start offer");
+            },
+            onSettled: () => {
+              setStarting(false);
+            },
+          }
+        );
+      } else if (task.click_url) {
+        // Direct link opening for other auto_postback offers (Gemiad, etc.)
+        // Track the click
+        void trackClick({ data: { offerId: task.offer_id } }).catch(() => {});
+        
+        // Append user tracking parameters to the click URL
+        const clickUrl = appendAffSub4(
+          task.click_url,
+          task.provider_slug,
+          session?.user.id,
+          task.external_offer_id,
+        );
+        
+        if (clickUrl) {
+          window.open(clickUrl, "_blank", "noopener,noreferrer");
+          toast.success("Offer opened in new tab");
+        } else {
+          toast.error("Failed to generate tracking link");
+        }
+        
+        setStarting(false);
+      } else {
+        toast.error("No click URL available");
+        setStarting(false);
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to start offer");
       setStarting(false);

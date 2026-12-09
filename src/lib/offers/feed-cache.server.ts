@@ -1242,6 +1242,21 @@ export async function getFeaturedFeedImpl(
     });
   }
 
+  // Hide auto-computed tags (Hot, Trending, Easy, Popular) for network offers unless flag is "true"
+  // This runs AFTER assembleFeaturedImpl so cached objects are not mutated
+  const showNetworkOfferTags = process.env.SHOW_NETWORK_OFFER_TAGS === "true";
+  if (!showNetworkOfferTags) {
+    offers = offers.map(offer => {
+      // Only hide tags for network offers (source === 'network')
+      // Manual offers keep their tags unchanged
+      if (offer.source === "network") {
+        // Return a copy with tags cleared (don't mutate cached object)
+        return { ...offer, tags: [] };
+      }
+      return offer;
+    });
+  }
+
   return { country, offers };
 }
 
