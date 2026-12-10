@@ -28,8 +28,15 @@ export async function logAutomation(input: AutomationLogInput) {
       message: input.message ?? "",
       context: (input.context ?? {}) as never,
     });
-  } catch {
-    // Logging must never break an automation run.
+  } catch (err) {
+    // Logging must never break an automation run, but we should log errors to console
+    // so they appear in Vercel runtime logs for debugging
+    console.error("[logAutomation] Failed to write automation log:", {
+      error: err instanceof Error ? err.message : String(err),
+      eventType: input.eventType,
+      status: input.status,
+      source: input.source,
+    });
   }
 }
 
