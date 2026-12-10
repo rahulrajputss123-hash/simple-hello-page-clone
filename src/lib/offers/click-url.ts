@@ -87,6 +87,14 @@ export function appendAffSub4(
     return url.split(REVTOO_USER_ID_PLACEHOLDER).join(userId);
   }
 
+  // GemiAd: the click URL carries [USER_ID] placeholder (embedded at sync time).
+  // Replace it with the real user id via substring substitution.
+  if (providerSlug === "gemiad") {
+    if (!url) return null;
+    if (!userId) return url;
+    return url.split("[USER_ID]").join(userId);
+  }
+
   if (!url) return null;
   if (providerSlug !== "ogads" || !userId) return url;
   try {

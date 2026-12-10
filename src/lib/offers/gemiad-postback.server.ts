@@ -541,12 +541,23 @@ async function logError(
   sourceIp: string | null,
   extra?: Record<string, unknown>,
 ): Promise<void> {
+  // Validate userId is a UUID before passing to automation_logs.user_id column
+  // If not valid, pass null and include raw value in context
+  const isValidUserUuid = userId ? isValidUuid(userId) : false;
+  
   await logAutomation({
     eventType: "sdk_postback",
     status: "error",
     source: "gemiad_feed_postback",
-    userId,
+    userId: isValidUserUuid ? userId : null,
     message: `GemiAd feed postback rejected: ${reason}`,
-    context: { offerId, externalOfferId, txid, sourceIp, ...extra },
+    context: { 
+      offerId, 
+      externalOfferId, 
+      txid, 
+      sourceIp, 
+      userIdRaw: userId,  // Always include raw userId in context
+      ...extra 
+    },
   });
 }
