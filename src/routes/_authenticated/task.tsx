@@ -20,6 +20,7 @@ import {
   memo,
   startTransition,
   useDeferredValue,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -499,6 +500,21 @@ function MicrotasksPage() {
   
   const startSurveyTask = useServerFn(startSurveyTaskFn);
   const startOfferTask = useServerFn(startOfferTaskFn);
+  
+  // Debug logging for offer tasks
+  useEffect(() => {
+    if (offerTasks.data) {
+      const classicOffers = (offerTasks.data as any[]).filter((t: any) => t.display_mode === "classic");
+      const microtaskOffers = (offerTasks.data as any[]).filter((t: any) => t.display_mode === "microtask");
+      console.log("[task.tsx] offerTasks loaded", {
+        total: offerTasks.data.length,
+        classic: classicOffers.length,
+        classicIds: classicOffers.map((t: any) => t.id),
+        microtask: microtaskOffers.length,
+        microtaskIds: microtaskOffers.map((t: any) => t.id),
+      });
+    }
+  }, [offerTasks.data]);
 
   const displayCampaigns = useMemo(() => {
     return (campaigns.data || []).map(mapCampaignToDisplay);

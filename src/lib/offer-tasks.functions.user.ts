@@ -53,13 +53,27 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           description,
           requirements,
           countries,
-          device_type
+          device_type,
+          is_active,
+          icon,
+          banner,
+          click_url,
+          external_offer_id,
+          provider_slug,
+          provider_name,
+          payout_mode
         )
       `)
       .eq("is_active", true);
 
     if (error) throw new Error(error.message);
     if (!tasks) return [];
+    
+    // Also filter out tasks whose network offer is not active
+    const activeTasks = tasks.filter((t: any) => {
+      const offer = t.network_offers;
+      return offer && offer.is_active === true;
+    });
 
     // Check which tasks user has already completed
     const { data: completions } = await context.supabase
@@ -73,7 +87,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
     );
 
     // Get slot usage for tasks with max_slots
-    const tasksWithSlots = tasks.filter((t: any) => t.max_slots !== null && t.max_slots > 0);
+    const tasksWithSlots = activeTasks.filter((t: any) => t.max_slots !== null && t.max_slots > 0);
     const slotUsage = new Map<string, number>();
 
     for (const task of tasksWithSlots) {
@@ -87,7 +101,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
     }
 
     // Filter and enrich tasks
-    const eligibleTasks = tasks
+    const eligibleTasks = activeTasks
       .filter((task: any) => {
         // Skip if already completed
         if (completedTaskIds.has(task.id)) {
@@ -183,10 +197,18 @@ export const getOfferTasks = createServerFn({ method: "POST" })
 
         return {
           id: task.id,
+          offer_id: task.network_offer_id,
           title,
           description,
-          steps,
+          icon: offer?.icon || null,
+          image_url: offer?.banner || null,
           reward_amount: task.reward_amount,
+          click_url: offer?.click_url || null,
+          external_offer_id: offer?.external_offer_id || null,
+          provider_slug: offer?.provider_slug || null,
+          provider_name: offer?.provider_name || null,
+          payout_mode: offer?.payout_mode || null,
+          steps,
           estimated_minutes: task.estimated_minutes,
           display_mode: task.display_mode,
           countries,
@@ -196,6 +218,20 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           network_offer_id: task.network_offer_id,
         };
       });
+
+    // Log classic vs microtask counts for debugging
+    const classicTasks = eligibleTasks.filter((t: any) => t.display_mode === "classic");
+    const microtaskTasks = eligibleTasks.filter((t: any) => t.display_mode === "microtask");
+    
+    console.log("[offer-tasks] classic", {
+      count: classicTasks.length,
+      ids: classicTasks.map((t: any) => t.id),
+    });
+    
+    console.log("[offer-tasks] microtask", {
+      count: microtaskTasks.length,
+      ids: microtaskTasks.map((t: any) => t.id),
+    });
 
     return eligibleTasks;
   });
