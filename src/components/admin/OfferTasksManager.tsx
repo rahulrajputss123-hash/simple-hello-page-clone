@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -16,6 +16,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -26,6 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/coinquest";
 import {
   listOfferTasks,
@@ -41,10 +43,21 @@ const emptyForm = {
   id: undefined as string | undefined,
   offerId: "",
   offerTitle: "",
+  offerDescription: "",
+  offerRequirements: "",
+  offerCountries: [] as string[],
+  offerDevices: [] as string[],
   networkPayout: 0,
   titleOverride: "",
+  description: "",
   rewardAmount: "",
   isActive: true,
+  estimatedMinutes: "",
+  maxSlots: "",
+  countries: [] as string[],
+  devices: [] as ("android" | "ios" | "web")[],
+  displayMode: "classic" as "classic" | "microtask",
+  steps: [] as string[],
 };
 
 type FormState = typeof emptyForm;
@@ -83,8 +96,15 @@ export function OfferTasksManager() {
           ...(state.id ? { id: state.id } : {}),
           offerId: state.offerId,
           titleOverride: state.titleOverride.trim() || undefined,
+          description: state.description.trim() || undefined,
           rewardAmount: Number(state.rewardAmount) || 0,
           isActive: state.isActive,
+          estimatedMinutes: state.estimatedMinutes ? Number(state.estimatedMinutes) : null,
+          maxSlots: state.maxSlots ? Number(state.maxSlots) : null,
+          countries: state.countries,
+          devices: state.devices,
+          displayMode: state.displayMode,
+          steps: state.steps.filter(s => s.trim()),
         },
       }),
     onSuccess: () => {
@@ -113,8 +133,15 @@ export function OfferTasksManager() {
       ...emptyForm,
       offerId: offer.id,
       offerTitle: offer.title,
+      offerDescription: offer.description || "",
+      offerRequirements: offer.requirements || "",
+      offerCountries: offer.countries || [],
+      offerDevices: (offer.devices || []).map(d => d.toLowerCase()) as ("android" | "ios" | "web")[],
       networkPayout: Number(offer.network_payout) || 0,
       rewardAmount: String((Number(offer.network_payout) || 0) * 0.8),
+      // Prefill countries and devices from offer (admin can restrict further)
+      countries: offer.countries || [],
+      devices: (offer.devices || []).map(d => d.toLowerCase()) as ("android" | "ios" | "web")[],
     });
     setShowOfferSearch(false);
     setSearchQuery("");

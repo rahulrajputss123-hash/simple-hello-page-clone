@@ -189,6 +189,40 @@ export async function processToroxPostback(
   const isReversal = payoutAmount < 0 || (offerAmount !== null && offerAmount < 0);
 
   if (isReversal) {
+    // Check if there's an offer task completion to reverse
+    const { data: offer } = await supabaseAdmin
+      .from("offers")
+      .select("id, external_offer_id, offer_providers!inner(slug)")
+      .eq("external_offer_id", externalOfferId)
+      .eq("offer_providers.slug", "torox")
+      .maybeSingle();
+
+    if (offer) {
+      const { getActiveOfferTask, reverseOfferTaskCompletion } = await import("@/lib/offer-tasks.server");
+      const offerTask = await getActiveOfferTask(offer.id);
+      
+      if (offerTask && userId) {
+        await reverseOfferTaskCompletion(offerTask.id, userId, offer.id);
+        await logAutomation({
+          eventType: "sdk_postback",
+          status: "warning",
+          source: "torox_feed_postback",
+          userId,
+          message: "Torox offer task reversed",
+          context: {
+            offerTaskId: offerTask.id,
+            externalOfferId,
+            offerName,
+            conversionId,
+            payout: payoutAmount,
+            amount: offerAmount,
+            userIp,
+            sourceIp,
+          },
+        });
+      }
+    }
+
     await logAutomation({
       eventType: "sdk_postback",
       status: "warning",

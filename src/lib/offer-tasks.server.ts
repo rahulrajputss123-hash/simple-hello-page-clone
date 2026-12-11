@@ -12,8 +12,8 @@ type OfferTask = Database["public"]["Tables"]["offer_tasks"]["Row"];
 type OfferTaskCompletion = Database["public"]["Tables"]["offer_task_completions"]["Row"];
 
 /**
- * Get active offer task for an offer (used by postback handlers)
- * @returns Active offer task or null
+ * Get active offer task for an offer with full details (used by postback handlers)
+ * @returns Active offer task with offer details or null
  */
 export async function getActiveOfferTask(offerId: string): Promise<OfferTask | null> {
   const { data, error } = await supabaseAdmin
@@ -32,8 +32,51 @@ export async function getActiveOfferTask(offerId: string): Promise<OfferTask | n
 }
 
 /**
+ * Get offer task with full offer details (for content fallback logic)
+ * @returns Offer task with offer details
+ */
+export async function getOfferTaskWithDetails(taskId: string): Promise<{
+  task: OfferTask;
+  offer: {
+    id: string;
+    title: string;
+    description: string | null;
+    requirements: string | null;
+    countries: string[];
+    devices: string[];
+  };
+} | null> {
+  const { data: task, error: taskError } = await supabaseAdmin
+    .from("offer_tasks")
+    .select(`
+      *,
+      offers (
+        id,
+        title,
+        description,
+        requirements,
+        countries,
+        devices
+      )
+    `)
+    .eq("id", taskId)
+    .maybeSingle();
+
+  if (taskError || !task) {
+    console.error("[offer-tasks] Error fetching task with details:", taskError);
+    return null;
+  }
+
+  return {
+    task: task as OfferTask,
+    offer: (task as any).offers,
+  };
+}
+
+/**
  * Process offer task completion (called from postback handlers)
  * Creates completion log with network payout for admin margin analysis
+ * Tracks display_mode at completion time for analytics
  * 
  * @param params Completion parameters
  * @returns Success status
@@ -59,6 +102,13 @@ export async function processOfferTaskCompletion(params: {
     externalLeadId,
   } = params;
 
+  // Get task to capture display_mode
+  const { data: task } = await supabaseAdmin
+    .from("offer_tasks")
+    .select("display_mode")
+    .eq("id", offerTaskId)
+    .maybeSingle();
+
   // Insert completion log (unique constraint on user+offer prevents duplicates)
   const { error } = await supabaseAdmin
     .from("offer_task_completions")
@@ -71,6 +121,8 @@ export async function processOfferTaskCompletion(params: {
       reward_amount: rewardAmount,
       provider_slug: providerSlug,
       external_lead_id: externalLeadId,
+      display_mode: task?.display_mode || null,
+      status: "completed",
     } as never);
 
   if (error) {
@@ -88,7 +140,7 @@ export async function processOfferTaskCompletion(params: {
 
 /**
  * Check if user has already completed an offer task
- * Used to prevent duplicate completions
+ * Used to prevent duplicate completions (checks non-reversed completions)
  */
 export async function hasUserCompletedOfferTask(
   userId: string,
@@ -99,6 +151,7 @@ export async function hasUserCompletedOfferTask(
     .select("id")
     .eq("user_id", userId)
     .eq("offer_id", offerId)
+    .eq("status", "completed")
     .maybeSingle();
 
   if (error) {
@@ -107,6 +160,34 @@ export async function hasUserCompletedOfferTask(
   }
 
   return data !== null;
+}
+
+/**
+ * Reverse an offer task completion (called when network reverses a postback)
+ * Updates status to 'reversed' and sets reversed_at timestamp
+ */
+export async function reverseOfferTaskCompletion(
+  offerTaskId: string,
+  userId: string,
+  offerId: string,
+): Promise<{ success: boolean; error?: string }> {
+  const { error } = await supabaseAdmin
+    .from("offer_task_completions")
+    .update({
+      status: "reversed",
+      reversed_at: new Date().toISOString(),
+    } as never)
+    .eq("offer_task_id", offerTaskId)
+    .eq("user_id", userId)
+    .eq("offer_id", offerId)
+    .eq("status", "completed");
+
+  if (error) {
+    console.error("[offer-tasks] Error reversing completion:", error);
+    return { success: false, error: error.message };
+  }
+
+  return { success: true };
 }
 
 /**
