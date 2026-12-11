@@ -82,7 +82,11 @@ export type NetworkFeedConfig = {
 };
 
 // AdBlueMedia's multi-offer feed maxes at 10; keep a safe hard cap per network here.
-const NETWORK_HARD_CAP: Record<string, number> = { adbluemedia: 10 };
+// GemiAd can handle up to 1000 offers per request.
+const NETWORK_HARD_CAP: Record<string, number> = { 
+  adbluemedia: 10,
+  gemiad: 1000,
+};
 const GLOBAL_HARD_CAP = 50;
 
 export function readNetworkFeedConfig(
@@ -91,7 +95,9 @@ export function readNetworkFeedConfig(
 ): NetworkFeedConfig {
   const cfg = (syncConfig ?? {}) as Record<string, unknown>;
   const hardCap = NETWORK_HARD_CAP[slug] ?? GLOBAL_HARD_CAP;
-  const rawMax = Number(cfg["max_offers"]);
+  
+  // Read from max_offers (canonical key) with fallback to maxOffers (old camelCase key)
+  const rawMax = Number(cfg["max_offers"] ?? cfg["maxOffers"]);
   const maxOffers =
     Number.isFinite(rawMax) && rawMax > 0 ? Math.min(Math.floor(rawMax), hardCap) : hardCap;
   const rawWeight = Number(cfg["weight"]);
@@ -122,11 +128,17 @@ export async function updateNetworkFeedSettingsImpl(input: {
   const maxOffers = Math.min(Math.max(1, Math.floor(input.maxOffers)), hardCap);
   const weight = input.weight > 0 ? input.weight : 1;
 
+  // Start with existing config
   const nextConfig = {
     ...((provider.sync_config ?? {}) as Record<string, unknown>),
-    max_offers: maxOffers,
-    weight,
   };
+  
+  // Write to canonical key (max_offers) only
+  nextConfig.max_offers = maxOffers;
+  nextConfig.weight = weight;
+  
+  // Remove old camelCase key if it exists (migration cleanup)
+  delete nextConfig.maxOffers;
 
   const { error: updateError } = await supabaseAdmin
     .from("offer_providers")
