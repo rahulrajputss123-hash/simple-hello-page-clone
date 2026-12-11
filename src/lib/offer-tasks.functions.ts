@@ -31,6 +31,8 @@ export const listOfferTasks = createServerFn({ method: "POST" })
         offers (
           id,
           title,
+          description,
+          requirements,
           external_offer_id,
           network_payout,
           reward_amount,
@@ -45,22 +47,95 @@ export const listOfferTasks = createServerFn({ method: "POST" })
 
     if (error) throw new Error(error.message);
 
-    // Get completion counts separately
-    const tasksWithCounts = await Promise.all(
+    // Get detailed stats for each task
+    const tasksWithStats = await Promise.all(
       (data || []).map(async (task: any) => {
-        const { count } = await db
+        // Total completions (non-reversed)
+        const { count: totalCompletions } = await db
           .from("offer_task_completions")
           .select("*", { count: "exact", head: true })
-          .eq("offer_task_id", task.id);
+          .eq("offer_task_id", task.id)
+          .eq("status", "completed");
+
+        // Count start attempts from automation_logs
+        const { count: startAttempts } = await db
+          .from("automation_logs")
+          .select("*", { count: "exact", head: true })
+          .eq("reference_id", task.id)
+          .eq("event_type", "offer_task_start");
+
+        // Calculate slots used vs max
+        const slotsUsed = totalCompletions || 0;
+        const slotsMax = task.max_slots;
+        const slotsLeft = slotsMax ? Math.max(0, slotsMax - slotsUsed) : null;
+
+        // Calculate completion rate
+        const starts = startAttempts || 0;
+        const completions = totalCompletions || 0;
+        const completionRate = starts > 0 ? (completions / starts) * 100 : 0;
+
+        // Get display mode breakdown
+        const { data: classicStats } = await db
+          .from("offer_task_completions")
+          .select("id", { count: "exact", head: true })
+          .eq("offer_task_id", task.id)
+          .eq("display_mode", "classic")
+          .eq("status", "completed");
+
+        const { data: microtaskStats } = await db
+          .from("offer_task_completions")
+          .select("id", { count: "exact", head: true })
+          .eq("offer_task_id", task.id)
+          .eq("display_mode", "microtask")
+          .eq("status", "completed");
+
+        const { count: classicStarts } = await db
+          .from("automation_logs")
+          .select("*", { count: "exact", head: true })
+          .eq("reference_id", task.id)
+          .eq("event_type", "offer_task_start")
+          .eq("status", "success")
+          .contains("context", { display_mode: "classic" });
+
+        const { count: microtaskStarts } = await db
+          .from("automation_logs")
+          .select("*", { count: "exact", head: true })
+          .eq("reference_id", task.id)
+          .eq("event_type", "offer_task_start")
+          .eq("status", "success")
+          .contains("context", { display_mode: "microtask" });
 
         return {
           ...task,
-          completions_count: count || 0,
+          stats: {
+            total_starts: starts,
+            total_completions: completions,
+            completion_rate: completionRate,
+            slots_used: slotsUsed,
+            slots_max: slotsMax,
+            slots_left: slotsLeft,
+            by_display_mode: {
+              classic: {
+                starts: classicStarts || 0,
+                completions: (classicStats as any)?.count || 0,
+                rate: (classicStarts || 0) > 0 
+                  ? (((classicStats as any)?.count || 0) / (classicStarts || 0)) * 100 
+                  : 0,
+              },
+              microtask: {
+                starts: microtaskStarts || 0,
+                completions: (microtaskStats as any)?.count || 0,
+                rate: (microtaskStarts || 0) > 0 
+                  ? (((microtaskStats as any)?.count || 0) / (microtaskStarts || 0)) * 100 
+                  : 0,
+              },
+            },
+          },
         };
       })
     );
 
-    return tasksWithCounts;
+    return tasksWithStats;
   });
 
 /**
@@ -70,8 +145,15 @@ const saveOfferTaskSchema = z.object({
   id: z.string().optional(),
   offerId: z.string(),
   titleOverride: z.string().optional(),
+  description: z.string().optional(),
   rewardAmount: z.number().min(0.01),
   isActive: z.boolean(),
+  estimatedMinutes: z.number().int().min(1).optional().nullable(),
+  maxSlots: z.number().int().min(1).optional().nullable(),
+  countries: z.array(z.string()).optional(),
+  devices: z.array(z.enum(["android", "ios", "web"])).optional(),
+  displayMode: z.enum(["classic", "microtask"]),
+  steps: z.array(z.string()).optional(),
 });
 
 export const saveOfferTask = createServerFn({ method: "POST" })
@@ -81,11 +163,59 @@ export const saveOfferTask = createServerFn({ method: "POST" })
     const { assertAdmin } = await import("./coinquest.server");
     await assertAdmin(context.supabase, context.userId);
 
+    // Get offer details to validate countries/devices
+    const { data: offer, error: offerError } = await db
+      .from("offers")
+      .select("countries, devices")
+      .eq("id", data.offerId)
+      .maybeSingle();
+
+    if (offerError || !offer) {
+      throw new Error("Offer not found");
+    }
+
+    // Validate that task countries are a subset of offer countries (if offer has restrictions)
+    if (data.countries && data.countries.length > 0) {
+      const offerCountries = offer.countries || [];
+      if (offerCountries.length > 0) {
+        const invalidCountries = data.countries.filter(
+          (c) => !offerCountries.includes(c.toUpperCase())
+        );
+        if (invalidCountries.length > 0) {
+          throw new Error(
+            `Task countries must be a subset of offer countries. Invalid: ${invalidCountries.join(", ")}`
+          );
+        }
+      }
+    }
+
+    // Validate that task devices are a subset of offer devices (if offer has restrictions)
+    if (data.devices && data.devices.length > 0) {
+      const offerDevices = (offer.devices || []).map((d: string) => d.toLowerCase());
+      if (offerDevices.length > 0) {
+        const invalidDevices = data.devices.filter(
+          (d) => !offerDevices.includes(d.toLowerCase())
+        );
+        if (invalidDevices.length > 0) {
+          throw new Error(
+            `Task devices must be a subset of offer devices. Invalid: ${invalidDevices.join(", ")}`
+          );
+        }
+      }
+    }
+
     const payload = {
       offer_id: data.offerId,
       title_override: data.titleOverride || null,
+      description: data.description || null,
       reward_amount: data.rewardAmount,
       is_active: data.isActive,
+      estimated_minutes: data.estimatedMinutes || null,
+      max_slots: data.maxSlots || null,
+      countries: data.countries || [],
+      devices: data.devices || [],
+      display_mode: data.displayMode,
+      steps: data.steps || [],
     };
 
     if (data.id) {
@@ -306,7 +436,8 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
 /**
  * Validate offer task eligibility before starting
  * Returns error string if ineligible, null if eligible
- * This runs on the server when user clicks Start to prevent hidden tasks from being started via API
+ * This runs on the server when the user clicks Start to prevent hidden tasks from being started via API
+ * Also logs the start attempt for analytics
  */
 const validateOfferTaskEligibilitySchema = z.object({
   taskId: z.string(),
@@ -316,6 +447,31 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((data: unknown) => validateOfferTaskEligibilitySchema.parse(data))
   .handler(async ({ context, data }) => {
+    // Get task with display_mode for logging
+    const { data: task } = await db
+      .from("offer_tasks")
+      .select("display_mode")
+      .eq("id", data.taskId)
+      .maybeSingle();
+
+    // Log start attempt (before validation)
+    try {
+      const { logAutomation } = await import("./automation/logs.server");
+      await logAutomation({
+        eventType: "offer_task_start",
+        status: "initiated",
+        source: "offer_tasks",
+        userId: context.userId,
+        message: "Offer task start initiated",
+        referenceId: data.taskId,
+        context: {
+          display_mode: task?.display_mode || "unknown",
+        },
+      });
+    } catch (err) {
+      console.error("[offer-tasks] Failed to log start initiation:", err);
+    }
+
     // Determine user's country using same logic as getActiveOfferTasks
     const { detectCountryFromRequest } = await import("./offers/geo.server");
     const { getUserCountry } = await import("./profile.server");
@@ -338,7 +494,7 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
     const userDevice = profile?.device_type || null;
 
     // Fetch task with offer details
-    const { data: task, error } = await db
+    const { data: fullTask, error } = await db
       .from("offer_tasks")
       .select(`
         *,
@@ -354,19 +510,30 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
       .eq("is_active", true)
       .maybeSingle();
 
-    if (error) throw new Error(error.message);
-    if (!task) return { error: "Task not found or inactive" };
+    if (error) {
+      await logStartResult(context.userId, data.taskId, false, "task_fetch_error", task?.display_mode);
+      throw new Error(error.message);
+    }
+    if (!fullTask) {
+      await logStartResult(context.userId, data.taskId, false, "task_not_found", task?.display_mode);
+      return { error: "Task not found or inactive" };
+    }
 
-    const offer = task.offers;
-    if (!offer) return { error: "Offer not found" };
+    const offer = fullTask.offers;
+    if (!offer) {
+      await logStartResult(context.userId, data.taskId, false, "offer_not_found", task?.display_mode);
+      return { error: "Offer not found" };
+    }
 
     // Check if offer is active
     if (!offer.is_active) {
+      await logStartResult(context.userId, data.taskId, false, "offer_inactive", task?.display_mode);
       return { error: "Offer is no longer active" };
     }
 
     // Check if expired
     if (offer.expires_at && new Date(offer.expires_at) < new Date()) {
+      await logStartResult(context.userId, data.taskId, false, "offer_expired", task?.display_mode);
       return { error: "Offer has expired" };
     }
 
@@ -380,6 +547,7 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
       .maybeSingle();
 
     if (existingClaim) {
+      await logStartResult(context.userId, data.taskId, false, "already_completed", task?.display_mode);
       return { error: "You have already completed this offer" };
     }
 
@@ -397,6 +565,7 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
           allowed: false,
           reason: "unknown country with restrictions",
         });
+        await logStartResult(context.userId, data.taskId, false, "country_unknown", task?.display_mode);
         return { error: "This offer is not available in your region" };
       }
 
@@ -412,6 +581,7 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
       });
 
       if (!allowed) {
+        await logStartResult(context.userId, data.taskId, false, "country_not_allowed", task?.display_mode);
         return { error: "This offer is not available in your region" };
       }
     }
@@ -427,12 +597,47 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
         (normalizedUserDevice === "ios" && normalizedDevices.includes("mobile"));
 
       if (!matches) {
+        await logStartResult(context.userId, data.taskId, false, "device_not_allowed", task?.display_mode);
         return { error: "This offer is not available on your device" };
       }
     }
 
+    // Log successful validation
+    await logStartResult(context.userId, data.taskId, true, null, task?.display_mode);
+
     return { error: null };
   });
+
+/**
+ * Log offer task start result for analytics
+ */
+async function logStartResult(
+  userId: string,
+  taskId: string,
+  success: boolean,
+  errorReason: string | null,
+  displayMode?: string,
+): Promise<void> {
+  try {
+    const { logAutomation } = await import("./automation/logs.server");
+    await logAutomation({
+      eventType: "offer_task_start",
+      status: success ? "success" : "error",
+      source: "offer_tasks",
+      userId,
+      message: success
+        ? "Offer task started successfully"
+        : `Offer task start failed: ${errorReason}`,
+      referenceId: taskId,
+      context: {
+        display_mode: displayMode,
+        error_reason: errorReason,
+      },
+    });
+  } catch (err) {
+    console.error("[offer-tasks] Failed to log start result:", err);
+  }
+}
 
 /**
  * Search offers for admin task creation

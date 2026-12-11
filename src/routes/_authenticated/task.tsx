@@ -30,6 +30,7 @@ import { toast } from "sonner";
 import { AppBottomSheet } from "@/components/AppBottomSheet";
 import { AppShell } from "@/components/AppShell";
 import { SectionHeading } from "@/components/SectionHeading";
+import { TaskDetailDialog } from "@/components/TaskDetailDialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -38,6 +39,7 @@ import { formatReward } from "@/lib/format-reward";
 import { listActiveCampaigns, listMySubmissions } from "@/lib/marketplace.functions";
 import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.user";
 import { getActiveOfferTasks, validateOfferTaskEligibility } from "@/lib/offer-tasks.functions";
+import { getOfferTasks, startOfferTaskFn, checkOfferTaskEligibility } from "@/lib/offer-tasks.functions.user";
 import { useOfferActions } from "@/lib/offers/useOfferActions";
 import { trackOfferClick } from "@/lib/offers.functions";
 import { getToroxClickUrl } from "@/lib/offers/torox.functions";
@@ -110,10 +112,77 @@ function mapCampaignToDisplay(c: any): DisplayCampaign {
   };
 }
 
-type TaskCardProps = { campaign: DisplayCampaign };
+type TaskCardProps = { 
+  campaign: DisplayCampaign;
+  onTaskClick?: (campaign: DisplayCampaign) => void;
+};
 
-const TaskCard = memo(function TaskCard({ campaign }: TaskCardProps) {
+const TaskCard = memo(function TaskCard({ campaign, onTaskClick }: TaskCardProps) {
   const VerificationIcon = campaign.verification === "auto" ? ShieldCheck : Shield;
+  
+  // Check if this is a survey or offer task (not a regular campaign)
+  const isTaskType = campaign.id.startsWith("survey-") || campaign.id.startsWith("offer-");
+  
+  if (isTaskType && onTaskClick) {
+    // For survey/offer tasks, render as button that opens dialog
+    return (
+      <button
+        onClick={() => onTaskClick(campaign)}
+        data-testid={`microtask-card-${campaign.id}`}
+        className="surface-card hover-lift press-feedback block w-full p-4 text-left"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap gap-1.5">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold",
+                campaign.verification === "auto"
+                  ? "bg-mint/20 text-primary"
+                  : "bg-gold/15 text-gold-dark",
+              )}
+            >
+              <VerificationIcon className="size-3" />
+              {campaign.verification === "auto" ? "Auto Verified" : "Proof Required"}
+            </span>
+            {campaign.featured && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2 py-1 text-[10px] font-bold text-white">
+                <Star className="size-3 fill-current" /> Featured
+              </span>
+            )}
+          </div>
+          <div className="shrink-0 text-right">
+            <p className="text-amount text-xl leading-none text-gold-dark">
+              {formatReward(campaign.reward)}
+            </p>
+            <p className="mt-1 text-[10px] text-muted-foreground">{campaign.estimatedTime}</p>
+          </div>
+        </div>
+        <div className="mt-4">
+          <p className="font-bold">{campaign.title}</p>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">{campaign.description}</p>
+        </div>
+        <div className="mt-4 flex items-center gap-3 text-xs">
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <span aria-hidden="true">{campaign.countryFlag}</span>
+            <span className="truncate">{campaign.country}</span>
+          </span>
+          <span>•</span>
+          <Phone className="size-3" />
+          <span className="shrink-0">{campaign.device}</span>
+          {campaign.slotsLeft !== null && (
+            <>
+              <span>•</span>
+              <span className="shrink-0 font-medium text-primary">
+                {campaign.slotsLeft} left
+              </span>
+            </>
+          )}
+        </div>
+      </button>
+    );
+  }
+  
+  // For regular campaigns, render as Link
   return (
     <Link
       to="/microtask/$id"
@@ -387,7 +456,7 @@ function MicrotasksPage() {
   const fetchCampaigns = useServerFn(listActiveCampaigns);
   const fetchSubmissions = useServerFn(listMySubmissions);
   const fetchSurveyTasks = useServerFn(getSurveyTasks);
-  const fetchOfferTasks = useServerFn(getActiveOfferTasks);
+  const fetchOfferTasks = useServerFn(getOfferTasks);
 
   const campaigns = useQuery({
     queryKey: ["active-campaigns", session?.user.id],
@@ -422,18 +491,115 @@ function MicrotasksPage() {
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
+  
+  // Task detail dialog state
+  const [taskDialogOpen, setTaskDialogOpen] = useState(false);
+  const [selectedTask, setSelectedTask] = useState<DisplayCampaign | null>(null);
+  const [taskStarting, setTaskStarting] = useState(false);
+  
+  const startSurveyTask = useServerFn(startSurveyTaskFn);
+  const startOfferTask = useServerFn(startOfferTaskFn);
 
   const displayCampaigns = useMemo(() => {
     return (campaigns.data || []).map(mapCampaignToDisplay);
   }, [campaigns.data]);
 
+  // Map survey tasks (microtask mode only) to display format
+  const displaySurveyTasks = useMemo(() => {
+    return ((surveyTasks.data || []) as any[])
+      .filter((t) => t.display_mode === "microtask")
+      .map((t): DisplayCampaign => {
+        const countries = t.countries?.length > 0 ? t.countries : [];
+        const countryLabel = countries.length === 0 ? "Worldwide" : countries.join(", ");
+        const countryFlag = countries.length === 0 ? "🌍" : "🇺🇸";
+        
+        // Map devices to display format
+        let deviceLabel = "Any device";
+        const devices = t.devices || [];
+        if (devices.length > 0) {
+          if (devices.includes("android") && devices.includes("ios") && !devices.includes("web")) {
+            deviceLabel = "Mobile";
+          } else if (devices.length === 1) {
+            deviceLabel = devices[0] === "android" ? "Android" : devices[0] === "ios" ? "iOS" : "Web";
+          } else {
+            deviceLabel = devices.map((d: string) => 
+              d === "android" ? "Android" : d === "ios" ? "iOS" : "Web"
+            ).join(", ");
+          }
+        }
+
+        return {
+          id: `survey-${t.id}`,
+          title: t.title,
+          description: t.description || "Complete surveys and earn a fixed reward",
+          reward: t.reward_amount,
+          verification: "auto",
+          featured: false,
+          estimatedTime: t.estimated_minutes ? `${t.estimated_minutes} min` : "5-10 min",
+          countryFlag,
+          country: countryLabel,
+          device: deviceLabel,
+          slotsLeft: t.slots_left,
+          category: "Survey",
+          countries,
+        };
+      });
+  }, [surveyTasks.data]);
+
+  // Map offer tasks (microtask mode only) to display format
+  const displayOfferTasks = useMemo(() => {
+    return ((offerTasks.data || []) as any[])
+      .filter((t) => t.display_mode === "microtask")
+      .map((t): DisplayCampaign => {
+        const countries = t.countries?.length > 0 ? t.countries : [];
+        const countryLabel = countries.length === 0 ? "Worldwide" : countries.join(", ");
+        const countryFlag = countries.length === 0 ? "🌍" : "🇺🇸";
+        
+        // Map devices to display format
+        let deviceLabel = "Any device";
+        const devices = t.devices || [];
+        if (devices.length > 0) {
+          if (devices.includes("android") && devices.includes("ios") && !devices.includes("web")) {
+            deviceLabel = "Mobile";
+          } else if (devices.length === 1) {
+            deviceLabel = devices[0] === "android" ? "Android" : devices[0] === "ios" ? "iOS" : "Web";
+          } else {
+            deviceLabel = devices.map((d: string) => 
+              d === "android" ? "Android" : d === "ios" ? "iOS" : "Web"
+            ).join(", ");
+          }
+        }
+
+        return {
+          id: `offer-${t.id}`,
+          title: t.title,
+          description: t.description || "Complete this network offer for a fixed reward",
+          reward: t.reward_amount,
+          verification: "auto",
+          featured: false,
+          estimatedTime: t.estimated_minutes ? `${t.estimated_minutes} min` : "5-10 min",
+          countryFlag,
+          country: countryLabel,
+          device: deviceLabel,
+          slotsLeft: t.slots_left,
+          category: "Network Offer",
+          countries,
+        };
+      });
+  }, [offerTasks.data]);
+
+  // Combine all display campaigns (campaigns + microtask survey tasks + microtask offer tasks)
+  const allDisplayCampaigns = useMemo(() => {
+    return [...displayCampaigns, ...displaySurveyTasks, ...displayOfferTasks];
+  }, [displayCampaigns, displaySurveyTasks, displayOfferTasks]);
+
   const categories = useMemo(
-    () => [...new Set(displayCampaigns.map((task) => task.category))],
-    [displayCampaigns],
+    () => [...new Set(allDisplayCampaigns.map((task) => task.category))],
+    [allDisplayCampaigns],
   );
   const countries = useMemo(
-    () => [...new Set(displayCampaigns.flatMap((task) => task.countries))],
-    [displayCampaigns],
+    () => [...new Set(allDisplayCampaigns.flatMap((task) => task.countries))],
+    [allDisplayCampaigns],
   );
   const devices = ["Any", "Android", "iOS", "Desktop"];
 
@@ -447,7 +613,7 @@ function MicrotasksPage() {
   };
 
   const filtered = useMemo(() => {
-    const result = displayCampaigns.filter(
+    const result = allDisplayCampaigns.filter(
       (task) =>
         (!featured || task.featured) &&
         (!verification || task.verification === verification) &&
@@ -467,7 +633,7 @@ function MicrotasksPage() {
       return (b.featured ? 1 : 0) - (a.featured ? 1 : 0); // default: featured first
     });
   }, [
-    displayCampaigns,
+    allDisplayCampaigns,
     sort,
     featured,
     verification,
@@ -518,6 +684,50 @@ function MicrotasksPage() {
         setSelectedDevices([]);
       });
     }, 200);
+  };
+  
+  // Handle task card click (for survey/offer tasks in microtask mode)
+  const handleTaskClick = (campaign: DisplayCampaign) => {
+    setSelectedTask(campaign);
+    setTaskDialogOpen(true);
+  };
+  
+  // Handle task start from dialog
+  const handleTaskStart = async () => {
+    if (!selectedTask) return;
+    
+    setTaskStarting(true);
+    try {
+      // Extract real task ID (remove prefix)
+      const isSurvey = selectedTask.id.startsWith("survey-");
+      const isOffer = selectedTask.id.startsWith("offer-");
+      const taskId = selectedTask.id.replace(/^(survey|offer)-/, "");
+      
+      if (isSurvey) {
+        const result = await startSurveyTask({ data: { taskId } });
+        if (result.url) {
+          window.open(result.url, "_blank");
+          toast.success("Survey opened! Complete it to earn your reward.");
+        } else {
+          toast.error("Could not start survey");
+        }
+      } else if (isOffer) {
+        const result = await startOfferTask({ data: { taskId } });
+        if (result.url) {
+          window.open(result.url, "_blank");
+          toast.success("Offer opened! Complete it to earn your reward.");
+        } else {
+          toast.error("Could not start offer");
+        }
+      }
+      
+      setTaskDialogOpen(false);
+    } catch (error) {
+      console.error("Failed to start task:", error);
+      toast.error(error instanceof Error ? error.message : "Failed to start task");
+    } finally {
+      setTaskStarting(false);
+    }
   };
 
   return (
@@ -608,8 +818,8 @@ function MicrotasksPage() {
         </button>
       </div>
 
-      {/* Survey Tasks Section */}
-      {surveyTasks.data && surveyTasks.data.length > 0 && (
+      {/* Survey Tasks Section - Classic Mode Only */}
+      {surveyTasks.data && surveyTasks.data.filter((t: any) => t.display_mode === "classic").length > 0 && (
         <>
           <div className="mt-5">
             <SectionHeading
@@ -627,7 +837,7 @@ function MicrotasksPage() {
             </div>
           ) : (
             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {surveyTasks.data.map((task) => (
+              {surveyTasks.data.filter((t: any) => t.display_mode === "classic").map((task: any) => (
                 <SurveyTaskCard key={task.id} task={task} />
               ))}
             </div>
@@ -635,8 +845,8 @@ function MicrotasksPage() {
         </>
       )}
 
-      {/* Offer Tasks Section */}
-      {offerTasks.data && offerTasks.data.length > 0 && (
+      {/* Offer Tasks Section - Classic Mode Only */}
+      {offerTasks.data && offerTasks.data.filter((t: any) => t.display_mode === "classic").length > 0 && (
         <>
           <div className="mt-5">
             <SectionHeading
@@ -654,7 +864,7 @@ function MicrotasksPage() {
             </div>
           ) : (
             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {offerTasks.data.map((task) => (
+              {offerTasks.data.filter((t: any) => t.display_mode === "classic").map((task: any) => (
                 <OfferTaskCard key={task.id} task={task} />
               ))}
             </div>
@@ -692,7 +902,7 @@ function MicrotasksPage() {
         >
           {deferredFiltered.map((campaign) => (
             <li key={campaign.id}>
-              <TaskCard campaign={campaign} />
+              <TaskCard campaign={campaign} onTaskClick={handleTaskClick} />
             </li>
           ))}
           {/* Advertiser promotion card */}
@@ -740,6 +950,33 @@ function MicrotasksPage() {
         onApply={applyFilters}
         onReset={resetFilters}
       />
+      
+      {/* Task Detail Dialog for survey/offer tasks */}
+      {selectedTask && (
+        <TaskDetailDialog
+          open={taskDialogOpen}
+          onOpenChange={setTaskDialogOpen}
+          task={{
+            id: selectedTask.id,
+            title: selectedTask.title,
+            description: selectedTask.description,
+            reward: selectedTask.reward,
+            estimatedTime: selectedTask.estimatedTime,
+            country: selectedTask.country,
+            countryFlag: selectedTask.countryFlag,
+            device: selectedTask.device,
+            slotsLeft: selectedTask.slotsLeft,
+            steps: (surveyTasks.data || []).concat(offerTasks.data || [])
+              .find((t: any) => 
+                selectedTask.id === `survey-${t.id}` || 
+                selectedTask.id === `offer-${t.id}`
+              )?.steps || [],
+            type: selectedTask.id.startsWith("survey-") ? "survey" : "offer",
+          }}
+          onStart={handleTaskStart}
+          starting={taskStarting}
+        />
+      )}
     </AppShell>
   );
 }

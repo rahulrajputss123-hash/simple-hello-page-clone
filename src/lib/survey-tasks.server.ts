@@ -18,6 +18,13 @@ export type SurveyTask = {
   reward_amount: number;
   is_active: boolean;
   daily_limit: number;
+  description: string | null;
+  steps: string[];
+  estimated_minutes: number | null;
+  max_slots: number | null;
+  countries: string[];
+  devices: string[];
+  display_mode: "classic" | "microtask";
 };
 
 /**
@@ -39,12 +46,19 @@ export async function listActiveSurveyTasks(): Promise<SurveyTask[]> {
 }
 
 /**
- * Check if user can start a survey task (daily limit check)
+ * Check if user can start a survey task (daily limit and slot limit checks)
  */
 export async function canStartSurveyTask(
   userId: string,
   taskId: string,
-): Promise<{ allowed: boolean; reason?: string; completionsToday?: number; dailyLimit?: number }> {
+): Promise<{ 
+  allowed: boolean; 
+  reason?: string; 
+  completionsToday?: number; 
+  dailyLimit?: number;
+  slotsUsed?: number;
+  maxSlots?: number;
+}> {
   // Get task
   const { data: task } = await db
     .from("survey_tasks")
@@ -55,6 +69,26 @@ export async function canStartSurveyTask(
 
   if (!task) {
     return { allowed: false, reason: "Task not found or inactive" };
+  }
+
+  // Check max slots (total completions across all users)
+  if (task.max_slots !== null && task.max_slots > 0) {
+    const { count: totalCompletions } = await db
+      .from("survey_task_completions")
+      .select("*", { count: "exact", head: true })
+      .eq("survey_task_id", taskId)
+      .eq("status", "completed");
+
+    const slotsUsed = totalCompletions || 0;
+
+    if (slotsUsed >= task.max_slots) {
+      return {
+        allowed: false,
+        reason: "All slots filled",
+        slotsUsed,
+        maxSlots: task.max_slots,
+      };
+    }
   }
 
   // Check daily limit (0 = unlimited)
@@ -95,6 +129,7 @@ export async function canStartSurveyTask(
 
 /**
  * Start a survey task - creates a one-time token and returns offerwall URL
+ * Logs the start event with display_mode for analytics
  */
 export async function startSurveyTaskImpl(
   userId: string,
@@ -103,6 +138,8 @@ export async function startSurveyTaskImpl(
   // Check if allowed
   const canStart = await canStartSurveyTask(userId, taskId);
   if (!canStart.allowed) {
+    // Log failed attempt
+    await logStartAttempt(userId, taskId, false, canStart.reason || "eligibility_check_failed");
     return { error: canStart.reason || "Cannot start task" };
   }
 
@@ -115,6 +152,7 @@ export async function startSurveyTaskImpl(
     .maybeSingle();
 
   if (!task) {
+    await logStartAttempt(userId, taskId, false, "task_not_found");
     return { error: "Task not found or inactive" };
   }
 
@@ -169,10 +207,47 @@ export async function startSurveyTaskImpl(
   try {
     const { buildQuestOfferwallUrl } = await import("./quests.server");
     const url = await buildQuestOfferwallUrl(token, provider);
+    
+    // Log successful start
+    await logStartAttempt(userId, taskId, true, null, task.display_mode);
+    
     return { url };
   } catch (err) {
     console.error(`[survey tasks] Failed to build URL for provider ${providerSlug}:`, err);
+    await logStartAttempt(userId, taskId, false, "url_generation_failed");
     return { error: `Failed to generate survey URL for "${providerSlug}"` };
+  }
+}
+
+/**
+ * Log survey task start attempt for analytics
+ */
+async function logStartAttempt(
+  userId: string,
+  taskId: string,
+  success: boolean,
+  errorReason: string | null,
+  displayMode?: string,
+): Promise<void> {
+  try {
+    const { logAutomation } = await import("./automation/logs.server");
+    await logAutomation({
+      eventType: "survey_task_start",
+      status: success ? "success" : "error",
+      source: "survey_tasks",
+      userId,
+      message: success 
+        ? "Survey task started successfully" 
+        : `Survey task start failed: ${errorReason}`,
+      referenceId: taskId,
+      context: {
+        display_mode: displayMode,
+        error_reason: errorReason,
+      },
+    });
+  } catch (err) {
+    // Don't fail the start flow if logging fails
+    console.error("[survey tasks] Failed to log start attempt:", err);
   }
 }
 
