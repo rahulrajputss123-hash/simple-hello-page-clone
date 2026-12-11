@@ -228,6 +228,13 @@ export function OfferTasksManager() {
                         titleOverride: task.title_override || "",
                         rewardAmount: String(task.reward_amount),
                         isActive: task.is_active,
+                        description: task.description || "",
+                        estimatedMinutes: task.estimated_minutes ? String(task.estimated_minutes) : "",
+                        maxSlots: task.max_slots ? String(task.max_slots) : "",
+                        countries: (task.countries as string[]) || [],
+                        devices: (task.devices as ("android" | "ios" | "web")[]) || [],
+                        displayMode: (task.display_mode as "classic" | "microtask") || "classic",
+                        steps: (task.steps as string[]) || [],
                       });
                     }}
                   >
@@ -368,6 +375,166 @@ export function OfferTasksManager() {
                     %
                   </p>
                 )}
+              </div>
+
+              {/* Display Mode Toggle */}
+              <div>
+                <Label>Display Mode</Label>
+                <div className="flex gap-2 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, displayMode: "classic" })}
+                    className={`flex-1 rounded-lg border-2 p-3 text-sm transition-colors ${
+                      form.displayMode === "classic"
+                        ? "border-primary bg-primary/10"
+                        : "border-border"
+                    }`}
+                  >
+                    <div className="font-semibold">Classic</div>
+                    <div className="text-xs text-muted-foreground mt-1">
+                      Separate "Network Offers" section
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, displayMode: "microtask" })}
+                    className={`flex-1 rounded-lg border-2 p-3 text-sm transition-colors ${
+                      form.displayMode === "microtask"
+                        ? "border-primary bg-primary/10"
+                        : "border-border"
+                    }`}
+                  >
+                    <div className="font-semibold">Microtask</div>
+                    <div className="text-xs text-muted-foreground mt-1">
+                      Campaign-style card in main list
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Description */}
+              <div>
+                <Label htmlFor="description">Description (optional)</Label>
+                <Textarea
+                  id="description"
+                  placeholder="Leave empty to use offer description"
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  rows={3}
+                />
+              </div>
+
+              {/* Steps */}
+              <div>
+                <Label>Steps (optional)</Label>
+                <p className="text-xs text-muted-foreground mb-2">
+                  Leave empty to use offer requirements
+                </p>
+                <div className="space-y-2">
+                  {form.steps.map((step, idx) => (
+                    <div key={idx} className="flex gap-2">
+                      <Input
+                        placeholder={`Step ${idx + 1}`}
+                        value={step}
+                        onChange={(e) => {
+                          const newSteps = [...form.steps];
+                          newSteps[idx] = e.target.value;
+                          setForm({ ...form, steps: newSteps });
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        onClick={() => {
+                          const newSteps = form.steps.filter((_, i) => i !== idx);
+                          setForm({ ...form, steps: newSteps });
+                        }}
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setForm({ ...form, steps: [...form.steps, ""] })}
+                  >
+                    <Plus className="h-4 w-4 mr-1" /> Add Step
+                  </Button>
+                </div>
+              </div>
+
+              {/* Estimated Minutes */}
+              <div>
+                <Label htmlFor="estimatedMinutes">Estimated Minutes (optional)</Label>
+                <Input
+                  id="estimatedMinutes"
+                  type="number"
+                  min="1"
+                  placeholder="5"
+                  value={form.estimatedMinutes}
+                  onChange={(e) => setForm({ ...form, estimatedMinutes: e.target.value })}
+                />
+              </div>
+
+              {/* Max Slots */}
+              <div>
+                <Label htmlFor="maxSlots">Max Slots (optional)</Label>
+                <Input
+                  id="maxSlots"
+                  type="number"
+                  min="1"
+                  placeholder="Leave empty for unlimited"
+                  value={form.maxSlots}
+                  onChange={(e) => setForm({ ...form, maxSlots: e.target.value })}
+                />
+              </div>
+
+              {/* Countries */}
+              <div>
+                <Label htmlFor="countries">Countries (optional, comma-separated)</Label>
+                <Input
+                  id="countries"
+                  placeholder="US, IN, GB (empty = use offer countries)"
+                  value={form.countries.join(", ")}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      countries: e.target.value
+                        .split(",")
+                        .map((c) => c.trim().toUpperCase())
+                        .filter((c) => c.length === 2),
+                    })
+                  }
+                />
+              </div>
+
+              {/* Devices */}
+              <div>
+                <Label>Devices (optional)</Label>
+                <p className="text-xs text-muted-foreground mb-2">
+                  Empty = use offer device restrictions
+                </p>
+                <div className="flex gap-2">
+                  {(["android", "ios", "web"] as const).map((device) => (
+                    <label key={device} className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.devices.includes(device)}
+                        onChange={(e) => {
+                          const newDevices = e.target.checked
+                            ? [...form.devices, device]
+                            : form.devices.filter((d) => d !== device);
+                          setForm({ ...form, devices: newDevices });
+                        }}
+                        className="rounded"
+                      />
+                      <span className="text-sm capitalize">{device}</span>
+                    </label>
+                  ))}
+                </div>
               </div>
 
               <div className="flex items-center gap-2">
