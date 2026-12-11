@@ -306,7 +306,7 @@ function NetworkRow({
             data-testid={`feed-network-max-${provider.slug}`}
             type="number"
             min={1}
-            max={50}
+            max={provider.slug === "gemiad" ? 1000 : 50}
             value={maxOffers}
             onChange={(e) => setMaxOffers(e.target.value)}
           />

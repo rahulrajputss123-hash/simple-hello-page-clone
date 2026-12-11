@@ -238,16 +238,24 @@ export const updateFeedSettings = createServerFn({ method: "POST" })
 /** Admin: update per-network automation config (enable, max offers, ranking weight). */
 export const updateNetworkFeedSettings = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) =>
-    z
+  .inputValidator((input: unknown) => {
+    const parsed = z
       .object({
         providerId: z.string().uuid(),
         enabled: z.boolean(),
-        maxOffers: z.number().int().min(1).max(50),
+        maxOffers: z.number().int().min(1),
         weight: z.number().min(0.01).max(1000),
       })
-      .parse(input),
-  )
+      .parse(input);
+    
+    // Per-provider maxOffers limit (most networks max at 50, GemiAd can go to 1000)
+    // The actual hard cap is enforced server-side in feed-settings.server.ts
+    if (parsed.maxOffers > 1000) {
+      throw new Error("maxOffers cannot exceed 1000");
+    }
+    
+    return parsed;
+  })
   .handler(withServerTiming("updateNetworkFeedSettings", async ({ data, context }) => {
     const { requireRole } = await import("./admin-audit.server");
     await requireRole(context.userId, ["admin"]);
