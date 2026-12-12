@@ -47,7 +47,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
       .from("offer_tasks")
       .select(`
         *,
-        network_offers (
+        offers (
           id,
           title,
           description,
@@ -71,7 +71,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
     
     // Also filter out tasks whose network offer is not active
     const activeTasks = tasks.filter((t: any) => {
-      const offer = t.network_offers;
+      const offer = t.offers;
       return offer && offer.is_active === true;
     });
 
@@ -117,7 +117,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
         }
 
         // Content fallback for filtering
-        const offer = task.network_offers;
+        const offer = task.offers;
         const taskCountries = task.countries && task.countries.length > 0 
           ? task.countries 
           : (offer?.countries || []);
@@ -178,7 +178,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
         return true;
       })
       .map((task: any) => {
-        const offer = task.network_offers;
+        const offer = task.offers;
         const slotsUsed = slotUsage.get(task.id) || 0;
         const slotsLeft = task.max_slots ? Math.max(0, task.max_slots - slotsUsed) : null;
 
