@@ -31,7 +31,6 @@ import { toast } from "sonner";
 import { AppBottomSheet } from "@/components/AppBottomSheet";
 import { AppShell } from "@/components/AppShell";
 import { SectionHeading } from "@/components/SectionHeading";
-import { TaskDetailDialog } from "@/components/TaskDetailDialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -115,22 +114,27 @@ function mapCampaignToDisplay(c: any): DisplayCampaign {
 
 type TaskCardProps = { 
   campaign: DisplayCampaign;
-  onTaskClick?: (campaign: DisplayCampaign) => void;
 };
 
-const TaskCard = memo(function TaskCard({ campaign, onTaskClick }: TaskCardProps) {
+const TaskCard = memo(function TaskCard({ campaign }: TaskCardProps) {
   const VerificationIcon = campaign.verification === "auto" ? ShieldCheck : Shield;
   
   // Check if this is a survey or offer task (not a regular campaign)
-  const isTaskType = campaign.id.startsWith("survey-") || campaign.id.startsWith("offer-");
+  const isSurveyTask = campaign.id.startsWith("survey-");
+  const isOfferTask = campaign.id.startsWith("offer-");
   
-  if (isTaskType && onTaskClick) {
-    // For survey/offer tasks, render as button that opens dialog
+  if (isSurveyTask || isOfferTask) {
+    // For survey/offer tasks, render as Link to detail page
+    const taskId = campaign.id.replace(/^(survey|offer)-/, "");
+    const detailPath = isSurveyTask 
+      ? `/task-detail/survey/${taskId}` 
+      : `/task-detail/offer/${taskId}`;
+    
     return (
-      <button
-        onClick={() => onTaskClick(campaign)}
+      <Link
+        to={detailPath}
         data-testid={`microtask-card-${campaign.id}`}
-        className="surface-card hover-lift press-feedback block w-full p-4 text-left"
+        className="surface-card hover-lift press-feedback block p-4"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-wrap gap-1.5">
@@ -179,7 +183,7 @@ const TaskCard = memo(function TaskCard({ campaign, onTaskClick }: TaskCardProps
             </>
           )}
         </div>
-      </button>
+      </Link>
     );
   }
   
@@ -493,14 +497,6 @@ function MicrotasksPage() {
   const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
   
-  // Task detail dialog state
-  const [taskDialogOpen, setTaskDialogOpen] = useState(false);
-  const [selectedTask, setSelectedTask] = useState<DisplayCampaign | null>(null);
-  const [taskStarting, setTaskStarting] = useState(false);
-  
-  const startSurveyTask = useServerFn(startSurveyTaskFn);
-  const startOfferTask = useServerFn(startOfferTaskFn);
-  
   // Debug logging for offer tasks
   useEffect(() => {
     if (offerTasks.data) {
@@ -711,50 +707,6 @@ function MicrotasksPage() {
       });
     }, 200);
   };
-  
-  // Handle task card click (for survey/offer tasks in microtask mode)
-  const handleTaskClick = (campaign: DisplayCampaign) => {
-    setSelectedTask(campaign);
-    setTaskDialogOpen(true);
-  };
-  
-  // Handle task start from dialog
-  const handleTaskStart = async () => {
-    if (!selectedTask) return;
-    
-    setTaskStarting(true);
-    try {
-      // Extract real task ID (remove prefix)
-      const isSurvey = selectedTask.id.startsWith("survey-");
-      const isOffer = selectedTask.id.startsWith("offer-");
-      const taskId = selectedTask.id.replace(/^(survey|offer)-/, "");
-      
-      if (isSurvey) {
-        const result = await startSurveyTask({ data: { taskId } });
-        if (result.url) {
-          window.open(result.url, "_blank");
-          toast.success("Survey opened! Complete it to earn your reward.");
-        } else {
-          toast.error("Could not start survey");
-        }
-      } else if (isOffer) {
-        const result = await startOfferTask({ data: { taskId } });
-        if (result.url) {
-          window.open(result.url, "_blank");
-          toast.success("Offer opened! Complete it to earn your reward.");
-        } else {
-          toast.error("Could not start offer");
-        }
-      }
-      
-      setTaskDialogOpen(false);
-    } catch (error) {
-      console.error("Failed to start task:", error);
-      toast.error(error instanceof Error ? error.message : "Failed to start task");
-    } finally {
-      setTaskStarting(false);
-    }
-  };
 
   return (
     <AppShell subtitle="Tasks" mainClass="page-fade-in">
@@ -928,7 +880,7 @@ function MicrotasksPage() {
         >
           {deferredFiltered.map((campaign) => (
             <li key={campaign.id}>
-              <TaskCard campaign={campaign} onTaskClick={handleTaskClick} />
+              <TaskCard campaign={campaign} />
             </li>
           ))}
           {/* Advertiser promotion card */}
@@ -976,33 +928,6 @@ function MicrotasksPage() {
         onApply={applyFilters}
         onReset={resetFilters}
       />
-      
-      {/* Task Detail Dialog for survey/offer tasks */}
-      {selectedTask && (
-        <TaskDetailDialog
-          open={taskDialogOpen}
-          onOpenChange={setTaskDialogOpen}
-          task={{
-            id: selectedTask.id,
-            title: selectedTask.title,
-            description: selectedTask.description,
-            reward: selectedTask.reward,
-            estimatedTime: selectedTask.estimatedTime,
-            country: selectedTask.country,
-            countryFlag: selectedTask.countryFlag,
-            device: selectedTask.device,
-            slotsLeft: selectedTask.slotsLeft,
-            steps: (surveyTasks.data || []).concat(offerTasks.data || [])
-              .find((t: any) => 
-                selectedTask.id === `survey-${t.id}` || 
-                selectedTask.id === `offer-${t.id}`
-              )?.steps || [],
-            type: selectedTask.id.startsWith("survey-") ? "survey" : "offer",
-          }}
-          onStart={handleTaskStart}
-          starting={taskStarting}
-        />
-      )}
     </AppShell>
   );
 }
