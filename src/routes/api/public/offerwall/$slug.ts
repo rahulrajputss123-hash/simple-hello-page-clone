@@ -82,6 +82,12 @@ async function handle(request: Request, slug: string) {
     const okText = result.ok || result.status === "duplicate" || result.reason === "zero_reward" ? "ok" : "error";
     return new Response(okText, { status, headers: { "Content-Type": "text/plain" } });
   }
+  if (slug === "cpxresearch" || slug === "theoremreach") {
+    // CPX Research / TheoremReach: return 200 for valid postbacks (including zero_reward like type=bonus/out)
+    // Only invalid signature or unknown user returns 400
+    const responseStatus = result.ok || result.status === "duplicate" || result.reason === "zero_reward" ? 200 : 400;
+    return Response.json(result, { status: responseStatus });
+  }
   if (slug === "torox") {
     // Torox requires "1" for success/duplicate, "0" for failure
     const body = result.ok || result.status === "duplicate" ? "1" : "0";
