@@ -16,6 +16,16 @@ ALTER TABLE public.survey_tasks
   ADD COLUMN IF NOT EXISTS display_mode text NOT NULL DEFAULT 'classic'
     CHECK (display_mode IN ('classic', 'microtask'));
 
+-- Backfill existing rows with default values
+UPDATE public.survey_tasks
+SET 
+  description = COALESCE(description, NULL),
+  steps = COALESCE(steps, '[]'::jsonb),
+  countries = COALESCE(countries, '{}'::text[]),
+  devices = COALESCE(devices, '{}'::text[]),
+  display_mode = COALESCE(display_mode, 'classic')
+WHERE display_mode IS NULL OR steps IS NULL OR countries IS NULL OR devices IS NULL;
+
 COMMENT ON COLUMN public.survey_tasks.description IS 
   'Task description shown in microtask cards and detail view';
 COMMENT ON COLUMN public.survey_tasks.steps IS 
@@ -43,6 +53,16 @@ ALTER TABLE public.offer_tasks
   ADD COLUMN IF NOT EXISTS devices text[] NOT NULL DEFAULT '{}',
   ADD COLUMN IF NOT EXISTS display_mode text NOT NULL DEFAULT 'classic'
     CHECK (display_mode IN ('classic', 'microtask'));
+
+-- Backfill existing rows with default values if columns were just added
+UPDATE public.offer_tasks
+SET 
+  description = COALESCE(description, NULL),
+  steps = COALESCE(steps, '[]'::jsonb),
+  countries = COALESCE(countries, '{}'::text[]),
+  devices = COALESCE(devices, '{}'::text[]),
+  display_mode = COALESCE(display_mode, 'classic')
+WHERE display_mode IS NULL OR steps IS NULL OR countries IS NULL OR devices IS NULL;
 
 COMMENT ON COLUMN public.offer_tasks.description IS 
   'Override description (falls back to network offer description)';
