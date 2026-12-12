@@ -835,7 +835,7 @@ function MicrotasksPage() {
       </div>
 
       {/* Survey Tasks Section - Classic Mode Only */}
-      {surveyTasks.data && surveyTasks.data.filter((t: any) => t.display_mode === "classic").length > 0 && (
+      {surveyTasks.data && surveyTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").length > 0 && (
         <>
           <div className="mt-5">
             <SectionHeading
@@ -853,7 +853,7 @@ function MicrotasksPage() {
             </div>
           ) : (
             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {surveyTasks.data.filter((t: any) => t.display_mode === "classic").map((task: any) => (
+              {surveyTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <SurveyTaskCard key={task.id} task={task} />
               ))}
             </div>
@@ -862,7 +862,7 @@ function MicrotasksPage() {
       )}
 
       {/* Offer Tasks Section - Classic Mode Only */}
-      {offerTasks.data && offerTasks.data.filter((t: any) => t.display_mode === "classic").length > 0 && (
+      {offerTasks.data && offerTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").length > 0 && (
         <>
           <div className="mt-5">
             <SectionHeading
@@ -880,7 +880,7 @@ function MicrotasksPage() {
             </div>
           ) : (
             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {offerTasks.data.filter((t: any) => t.display_mode === "classic").map((task: any) => (
+              {offerTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <OfferTaskCard key={task.id} task={task} />
               ))}
             </div>
