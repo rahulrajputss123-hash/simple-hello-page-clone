@@ -313,7 +313,7 @@ const SurveyTaskCard = memo(function SurveyTaskCard({ task }: SurveyTaskCardProp
       </div>
       <div className="mt-4">
         <p className="font-bold">{task.title}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">
           Complete surveys and earn a fixed reward. No proof required.
         </p>
       </div>
@@ -443,7 +443,7 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
       </div>
       <div className="mt-4">
         <p className="font-bold">{task.title}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">
           {task.description || "Complete this network offer for a fixed reward. No proof required."}
         </p>
       </div>
@@ -814,7 +814,7 @@ function MicrotasksPage() {
               <Skeleton className="h-32 rounded-2xl" />
             </div>
           ) : (
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3">
               {surveyTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <SurveyTaskCard key={task.id} task={task} />
               ))}
@@ -841,7 +841,7 @@ function MicrotasksPage() {
               <Skeleton className="h-32 rounded-2xl" />
             </div>
           ) : (
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3">
               {offerTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <OfferTaskCard key={task.id} task={task} />
               ))}

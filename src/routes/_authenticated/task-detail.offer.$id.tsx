@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { AlertTriangle, ArrowLeft, Check, Globe, ListOrdered, Smartphone } from "lucide-react";
+import { Check, Globe, Info, Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import { useState } from "react";
 
 import { AppShell } from "@/components/AppShell";
+import { BackLink } from "@/components/marketplace/Preview";
 import { SectionHeading } from "@/components/SectionHeading";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
@@ -17,6 +18,29 @@ export const Route = createFileRoute("/_authenticated/task-detail/offer/$id")({
   head: () => ({ meta: [{ title: "Offer Task — CashGPT" }] }),
   component: OfferTaskDetailPage,
 });
+
+// Helper to make URLs in text clickable
+function renderTextWithLinks(text: string) {
+  const urlRegex = /(https?:\/\/[^\s]+)/g;
+  const parts = text.split(urlRegex);
+  
+  return parts.map((part, i) => {
+    if (part.match(urlRegex)) {
+      return (
+        <a
+          key={i}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className="text-primary underline hover:text-primary/80"
+        >
+          {part}
+        </a>
+      );
+    }
+    return part;
+  });
+}
 
 function OfferTaskDetailPage() {
   const { id } = Route.useParams();
@@ -67,9 +91,8 @@ function OfferTaskDetailPage() {
   if (tasks.isLoading) {
     return (
       <AppShell subtitle="Tasks" mainClass="page-fade-in">
-        <div className="flex items-center justify-center py-12">
-          <p className="text-muted-foreground">Loading...</p>
-        </div>
+        <BackLink to="/task" label="Back to Microtasks" />
+        <div className="mt-8 text-center text-sm text-muted-foreground">Loading...</div>
       </AppShell>
     );
   }
@@ -77,134 +100,106 @@ function OfferTaskDetailPage() {
   if (!task) {
     return (
       <AppShell subtitle="Tasks" mainClass="page-fade-in">
-        <div className="surface-card flex flex-col items-center gap-3 p-8 text-center">
-          <AlertTriangle className="h-12 w-12 text-muted-foreground" />
-          <div>
-            <h2 className="text-lg font-semibold">Task Not Available</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              This offer task is no longer available or you are not eligible to complete it.
-            </p>
-          </div>
-          <Button asChild className="mt-2">
-            <Link to="/task">
-              <ArrowLeft className="mr-2 h-4 w-4" /> Back to Tasks
-            </Link>
-          </Button>
-        </div>
+        <BackLink to="/task" label="Back to Microtasks" />
+        <p className="mt-8 text-center text-sm text-muted-foreground">That task isn't available.</p>
       </AppShell>
     );
   }
 
   const steps = Array.isArray(task.steps) ? task.steps : [];
   const devices = task.devices || [];
-  const deviceLabel = devices.length === 0 
-    ? "Any device" 
-    : devices.length === 1 
-    ? devices[0].charAt(0).toUpperCase() + devices[0].slice(1)
-    : devices.map((d: string) => d.charAt(0).toUpperCase() + d.slice(1)).join(", ");
+  const countryFlag = (task.countries?.length || 0) === 0 ? "🌍" : "🇺🇸";
+  
+  // Device label helper: only android and/or ios -> "Mobile"; only web -> "Web"; empty or mixed with web -> "Any device"
+  let deviceLabel = "Any device";
+  if (devices.length > 0) {
+    const hasAndroid = devices.includes("android");
+    const hasIos = devices.includes("ios");
+    const hasWeb = devices.includes("web");
+    
+    if ((hasAndroid || hasIos) && !hasWeb) {
+      deviceLabel = "Mobile";
+    } else if (hasWeb && !hasAndroid && !hasIos) {
+      deviceLabel = "Web";
+    }
+  }
 
   return (
     <AppShell subtitle="Tasks" mainClass="page-fade-in">
-      <Link
-        to="/task"
-        className="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        Back to tasks
-      </Link>
+      <BackLink to="/task" label="Back to Microtasks" />
 
-      {/* Header Card */}
-      <div className="surface-card overflow-hidden p-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-mint/20 px-2.5 py-1 text-xs font-semibold text-primary">
-              <Check className="h-3.5 w-3.5" />
-              Auto Verified
-            </div>
-            <h1 className="text-xl font-bold">{task.title}</h1>
-          </div>
-          <div className="shrink-0 text-right">
-            <div className="rounded-xl bg-gold/10 px-4 py-2">
-              <div className="text-2xl font-extrabold text-gold-dark">
-                {formatMoney(task.reward_amount)}
-              </div>
-              <div className="text-xs text-muted-foreground">Reward</div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Info Grid */}
-      <div className="mt-4 grid grid-cols-2 gap-3">
-        <div className="surface-card p-4">
-          <div className="flex items-center gap-2 text-sm">
-            <Globe className="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span className="line-clamp-1 font-medium">
-              {formatCountryLabel(task.countries)}
-            </span>
-          </div>
-        </div>
-        <div className="surface-card p-4">
-          <div className="flex items-center gap-2 text-sm">
-            <Smartphone className="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span className="line-clamp-1 font-medium">{deviceLabel}</span>
-          </div>
-        </div>
-        {task.estimated_minutes && (
-          <div className="surface-card p-4">
-            <div className="text-sm">
-              <span className="text-muted-foreground">Time: </span>
-              <span className="font-medium">{task.estimated_minutes} min</span>
-            </div>
-          </div>
-        )}
-        {task.slots_left !== null && (
-          <div className="surface-card p-4">
-            <div className="text-sm">
-              <span className="text-muted-foreground">Slots: </span>
-              <span className="font-medium">{task.slots_left} left</span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Description */}
-      {task.description && (
-        <div className="surface-card mt-4 p-5">
-          <SectionHeading icon={ListOrdered} title="About" size="sm" />
-          <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">
-            {task.description}
+      <section className="premium-step-in mt-3 rounded-3xl bg-jade-gradient p-5 text-primary-foreground shadow-lift">
+        <span className="inline-flex items-center gap-1 rounded-full bg-primary-foreground/20 px-2.5 py-1 text-xs font-bold">
+          <Check className="size-3.5" />
+          Auto Verified
+        </span>
+        <h1 className="mt-3 text-xl leading-tight">{task.title}</h1>
+        <p className="text-amount mt-2 text-3xl leading-none text-gold">{formatMoney(task.reward_amount)}</p>
+        <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
+          <p className="inline-flex items-center gap-1.5 rounded-xl bg-primary-foreground/10 px-3 py-2">
+            <Globe className="size-3.5" /> {countryFlag} {formatCountryLabel(task.countries || [])}
+          </p>
+          <p className="inline-flex items-center gap-1.5 rounded-xl bg-primary-foreground/10 px-3 py-2">
+            <Smartphone className="size-3.5" /> {deviceLabel}
           </p>
         </div>
+        {task.slots_left !== null && task.slots_left > 0 && (
+          <p className="mt-3 text-xs opacity-90">
+            {task.slots_left} slot{task.slots_left === 1 ? "" : "s"} left
+          </p>
+        )}
+      </section>
+
+      {task.description && (
+        <>
+          <SectionHeading
+            variant="ribbon"
+            icon={Info}
+            iconSrc="/icons/icon-document-info.webp"
+            title="About This Task"
+          />
+          <div className="surface-card p-4 text-sm leading-relaxed text-foreground whitespace-pre-line">
+            {renderTextWithLinks(task.description)}
+          </div>
+        </>
       )}
 
-      {/* Steps */}
       {steps.length > 0 && (
-        <div className="surface-card mt-4 p-5">
-          <SectionHeading icon={ListOrdered} title="How to complete" size="sm" />
-          <ol className="mt-3 space-y-2">
-            {steps.map((step, idx) => (
-              <li key={idx} className="flex gap-3 text-sm">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-                  {idx + 1}
-                </span>
-                <span className="flex-1 pt-0.5 leading-relaxed">{step}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
+        <>
+          <SectionHeading
+            variant="ribbon"
+            icon={Info}
+            iconSrc="/icons/icon-document-info.webp"
+            title="How To Complete"
+          />
+          <div className="surface-card p-4">
+            <ol className="space-y-3">
+              {steps.map((step, idx) => (
+                <li key={idx} className="flex gap-3 text-sm">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
+                    {idx + 1}
+                  </span>
+                  <span className="flex-1 pt-0.5 leading-relaxed">{step}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </>
       )}
 
-      {/* Start Button */}
-      <div className="mt-6">
+      <div className="mt-6 pb-28">
         <Button
-          className="w-full"
+          variant="jade"
           size="lg"
-          disabled={starting}
+          className="w-full"
           onClick={handleStart}
+          disabled={starting}
         >
           {starting ? "Starting..." : "Start Offer"}
         </Button>
+        <p className="mt-3 text-center text-xs text-muted-foreground">
+          Your reward is credited automatically after you finish.
+        </p>
       </div>
     </AppShell>
   );
