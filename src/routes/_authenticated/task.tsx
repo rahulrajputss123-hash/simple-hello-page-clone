@@ -504,17 +504,27 @@ function MicrotasksPage() {
   // Debug logging for offer tasks
   useEffect(() => {
     if (offerTasks.data) {
-      const classicOffers = (offerTasks.data as any[]).filter((t: any) => t.display_mode === "classic");
-      const microtaskOffers = (offerTasks.data as any[]).filter((t: any) => t.display_mode === "microtask");
+      const allTasks = offerTasks.data as any[];
+      const classicOffers = allTasks.filter((t: any) => !t.display_mode || t.display_mode === "classic");
+      const microtaskOffers = allTasks.filter((t: any) => t.display_mode === "microtask");
+      const nullMode = allTasks.filter((t: any) => !t.display_mode);
+      
       console.log("[task.tsx] offerTasks loaded", {
-        total: offerTasks.data.length,
+        total: allTasks.length,
+        nullMode: nullMode.length,
+        nullModeIds: nullMode.map((t: any) => t.id),
         classic: classicOffers.length,
         classicIds: classicOffers.map((t: any) => t.id),
         microtask: microtaskOffers.length,
         microtaskIds: microtaskOffers.map((t: any) => t.id),
+        rawData: allTasks.map((t: any) => ({ id: t.id, display_mode: t.display_mode, title: t.title })),
       });
+    } else if (offerTasks.error) {
+      console.error("[task.tsx] offerTasks ERROR:", offerTasks.error);
+    } else if (offerTasks.isLoading) {
+      console.log("[task.tsx] offerTasks LOADING...");
     }
-  }, [offerTasks.data]);
+  }, [offerTasks.data, offerTasks.error, offerTasks.isLoading]);
 
   const displayCampaigns = useMemo(() => {
     return (campaigns.data || []).map(mapCampaignToDisplay);
