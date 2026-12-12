@@ -53,20 +53,25 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           description,
           requirements,
           countries,
-          device_type,
+          devices,
           is_active,
           icon,
-          banner,
+          image_url,
           click_url,
           external_offer_id,
-          provider_slug,
-          provider_name,
-          payout_mode
+          payout_mode,
+          offer_providers (
+            slug,
+            name
+          )
         )
       `)
       .eq("is_active", true);
 
-    if (error) throw new Error(error.message);
+    if (error) {
+      console.error("[offer-tasks] query failed", error);
+      throw new Error(error.message);
+    }
     if (!tasks) return [];
     
     // Also filter out tasks whose network offer is not active
@@ -123,7 +128,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           : (offer?.countries || []);
         const taskDevices = task.devices && task.devices.length > 0 
           ? task.devices 
-          : (offer?.device_type ? [offer.device_type] : []);
+          : (offer?.devices ? (Array.isArray(offer.devices) ? offer.devices : [offer.devices]) : []);
 
         // Check geo restrictions (same fail-closed logic as survey tasks)
         const hasCountryRestriction = Array.isArray(taskCountries) && taskCountries.length > 0;
@@ -193,7 +198,7 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           : (offer?.countries || []);
         const devices = task.devices && task.devices.length > 0 
           ? task.devices 
-          : (offer?.device_type ? [offer.device_type] : []);
+          : (offer?.devices ? (Array.isArray(offer.devices) ? offer.devices : [offer.devices]) : []);
 
         return {
           id: task.id,
@@ -201,12 +206,12 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           title,
           description,
           icon: offer?.icon || null,
-          image_url: offer?.banner || null,
+          image_url: offer?.image_url || null,
           reward_amount: task.reward_amount,
           click_url: offer?.click_url || null,
           external_offer_id: offer?.external_offer_id || null,
-          provider_slug: offer?.provider_slug || null,
-          provider_name: offer?.provider_name || null,
+          provider_slug: offer?.offer_providers?.slug || null,
+          provider_name: offer?.offer_providers?.name || null,
           payout_mode: offer?.payout_mode || null,
           steps,
           estimated_minutes: task.estimated_minutes,
