@@ -190,9 +190,19 @@ export const getOfferTasks = createServerFn({ method: "POST" })
         // Content fallback: task fields override offer fields
         const title = task.title_override || offer?.title || "Network Offer";
         const description = task.description || offer?.description || "";
-        const steps = task.steps && task.steps.length > 0 
-          ? task.steps 
-          : (offer?.requirements || []);
+        
+        // Steps: always return string[] to avoid .map crashes
+        let steps: string[] = [];
+        if (task.steps && Array.isArray(task.steps) && task.steps.length > 0) {
+          steps = task.steps;
+        } else if (offer?.requirements && typeof offer.requirements === 'string' && offer.requirements.trim()) {
+          // Split requirements text by newlines, or wrap as single item
+          const reqText = offer.requirements.trim();
+          steps = reqText.includes('\n') 
+            ? reqText.split('\n').filter(s => s.trim())
+            : [reqText];
+        }
+        
         const countries = task.countries && task.countries.length > 0 
           ? task.countries 
           : (offer?.countries || []);
