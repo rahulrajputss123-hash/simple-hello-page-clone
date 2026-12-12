@@ -208,12 +208,12 @@ export function SurveyTasksManager() {
       </div>
 
       <Dialog open={Boolean(form)} onOpenChange={(open) => !open && setForm(null)}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[100dvh] flex-col p-0">
+          <DialogHeader className="shrink-0 border-b border-border px-6 py-4">
             <DialogTitle>{form?.id ? "Edit survey task" : "New survey task"}</DialogTitle>
           </DialogHeader>
           {form && (
-            <div className="space-y-3">
+            <div className="flex-1 space-y-3 overflow-y-auto px-6 py-4">
               <div>
                 <Label>Display Mode</Label>
                 <select
@@ -425,7 +425,7 @@ export function SurveyTasksManager() {
               </div>
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="shrink-0 border-t border-border px-6 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
             <Button variant="outline" onClick={() => setForm(null)}>
               Cancel
             </Button>

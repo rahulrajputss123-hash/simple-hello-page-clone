@@ -322,12 +322,12 @@ export function OfferTasksManager() {
       {/* Edit/Create Dialog */}
       {form && !showOfferSearch && (
         <Dialog open={!!form} onOpenChange={() => setForm(null)}>
-          <DialogContent>
-            <DialogHeader>
+          <DialogContent className="flex max-h-[100dvh] flex-col p-0">
+            <DialogHeader className="shrink-0 border-b px-6 py-4">
               <DialogTitle>{form.id ? "Edit" : "Create"} Offer Task</DialogTitle>
             </DialogHeader>
 
-            <div className="space-y-3">
+            <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain px-6 py-4">
               {form.offerTitle && (
                 <div>
                   <Label className="text-xs text-muted-foreground">Selected Offer</Label>
@@ -547,7 +547,7 @@ export function OfferTasksManager() {
               </div>
             </div>
 
-            <DialogFooter>
+            <DialogFooter className="shrink-0 border-t bg-background px-6 py-4" style={{ paddingBottom: "calc(1rem + env(safe-area-inset-bottom))" }}>
               <Button variant="outline" onClick={() => setForm(null)}>
                 Cancel
               </Button>
