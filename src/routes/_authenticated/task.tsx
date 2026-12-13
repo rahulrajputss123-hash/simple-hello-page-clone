@@ -289,31 +289,31 @@ const SurveyTaskCard = memo(function SurveyTaskCard({ task }: SurveyTaskCardProp
   };
 
   return (
-    <div className="surface-card p-4" data-testid={`survey-task-card-${task.id}`}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/20 px-2 py-1 text-[10px] font-bold text-blue-600 dark:text-blue-400">
+    <div className="surface-card w-full min-w-0 overflow-hidden p-4" data-testid={`survey-task-card-${task.id}`}>
+      <div className="flex items-start justify-between gap-2 min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-blue-500/20 px-2 py-1 text-[10px] font-bold text-blue-600 dark:text-blue-400">
             <FileText className="size-3" />
             Auto Survey
           </span>
           {task.daily_limit > 0 && (
-            <span className="inline-flex items-center rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
               Limit: {task.daily_limit}/day
             </span>
           )}
         </div>
-        <div className="shrink-0 text-right">
+        <div className="shrink-0 text-right whitespace-nowrap">
           <p className="text-amount text-xl leading-none text-gold-dark">
             {formatReward(task.reward_amount)}
           </p>
-          <p className="mt-1 text-[10px] text-muted-foreground">
+          <p className="mt-1 truncate text-[10px] text-muted-foreground">
             {task.network === "cpx" ? "CPX" : "TheoremReach"}
           </p>
         </div>
       </div>
       <div className="mt-4">
-        <p className="font-bold">{task.title}</p>
-        <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">
+        <p className="font-bold break-words leading-tight">{task.title}</p>
+        <p className="mt-0.5 break-words line-clamp-3 text-xs text-muted-foreground">
           Complete surveys and earn a fixed reward. No proof required.
         </p>
       </div>
@@ -426,24 +426,24 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
   };
 
   return (
-    <div className="surface-card p-4" data-testid={`offer-task-card-${task.id}`}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2 py-1 text-[10px] font-bold text-purple-600 dark:text-purple-400">
+    <div className="surface-card w-full min-w-0 overflow-hidden p-4" data-testid={`offer-task-card-${task.id}`}>
+      <div className="flex items-start justify-between gap-2 min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-purple-500/20 px-2 py-1 text-[10px] font-bold text-purple-600 dark:text-purple-400">
             <ShieldCheck className="size-3" />
             Auto Offer
           </span>
         </div>
-        <div className="shrink-0 text-right">
+        <div className="shrink-0 text-right whitespace-nowrap">
           <p className="text-amount text-xl leading-none text-gold-dark">
             {formatReward(task.reward_amount)}
           </p>
-          <p className="mt-1 text-[10px] text-muted-foreground">{task.provider_name || "Network"}</p>
+          <p className="mt-1 truncate text-[10px] text-muted-foreground">{task.provider_name || "Network"}</p>
         </div>
       </div>
       <div className="mt-4">
-        <p className="font-bold">{task.title}</p>
-        <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">
+        <p className="font-bold break-words leading-tight">{task.title}</p>
+        <p className="mt-0.5 break-words line-clamp-3 text-xs text-muted-foreground">
           {task.description || "Complete this network offer for a fixed reward. No proof required."}
         </p>
       </div>
@@ -814,7 +814,7 @@ function MicrotasksPage() {
               <Skeleton className="h-32 rounded-2xl" />
             </div>
           ) : (
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-3 space-y-3">
               {surveyTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <SurveyTaskCard key={task.id} task={task} />
               ))}
@@ -841,7 +841,7 @@ function MicrotasksPage() {
               <Skeleton className="h-32 rounded-2xl" />
             </div>
           ) : (
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-3 space-y-3">
               {offerTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <OfferTaskCard key={task.id} task={task} />
               ))}
