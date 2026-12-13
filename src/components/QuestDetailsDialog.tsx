@@ -171,6 +171,10 @@ export function QuestDetailsDialog({
 
   if (!open || !quest) return null;
 
+  // Use yourReward (resolved for user's country) instead of reward_amount for completion bonus
+  const completionBonus = (quest as any).yourReward ?? quest.reward_amount;
+  const isTier1User = (quest as any).yourReward && (quest as any).yourReward > quest.reward_amount;
+
   return (
     <AppBottomSheet
       open={open}
@@ -229,14 +233,14 @@ export function QuestDetailsDialog({
             <p className="text-amount text-sm text-gold-dark" data-testid="quest-details-reward">
               {(() => {
                 if (quest.quest_type === "ads") {
-                  return formatReward(quest.reward_amount);
+                  return formatReward(completionBonus);
                 }
                 if (quest.quest_type === "survey") {
                   // Survey quests: step rewards + completion bonus
                   const requiredSurveys = quest.required_surveys ?? 5;
                   const stepReward = quest.step_reward ?? 0;
                   const totalStepRewards = requiredSurveys * stepReward;
-                  return totalStepRewards + quest.reward_amount;
+                  return totalStepRewards + completionBonus;
                 }
                 if (quest.quest_type === "network") {
                   // Network quests: sum all step rewards + completion bonus
@@ -247,7 +251,7 @@ export function QuestDetailsDialog({
                   for (let i = 0; i < requiredCount; i++) {
                     totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
                   }
-                  return formatReward(totalStepRewards + quest.reward_amount);
+                  return formatReward(totalStepRewards + completionBonus);
                 }
                 if (quest.quest_type === "feed_ptc" || quest.quest_type === "feed_shortlink" || quest.quest_type === "feed_article") {
                   // Feed quests: sum all step rewards + completion bonus
@@ -258,7 +262,7 @@ export function QuestDetailsDialog({
                   for (let i = 0; i < stepsCount; i++) {
                     totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
                   }
-                  return formatReward(totalStepRewards + quest.reward_amount);
+                  return formatReward(totalStepRewards + completionBonus);
                 }
                 // Step-based quests: show total reward
                 const stepCount = quest.quest_type === "shortlink" 
@@ -272,7 +276,7 @@ export function QuestDetailsDialog({
                 for (let i = 0; i < stepCount; i++) {
                   totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
                 }
-                return formatReward(totalStepRewards + quest.reward_amount);
+                return formatReward(totalStepRewards + completionBonus);
               })()}
             </p>
             {accent && (
@@ -282,6 +286,11 @@ export function QuestDetailsDialog({
                 style={{ background: accent.badgeBg, color: accent.badgeInk }}
               >
                 {accent.label}
+              </span>
+            )}
+            {isTier1User && (
+              <span className="mt-1 block text-[10px] font-semibold text-primary/70">
+                🌍 Your country reward
               </span>
             )}
           </div>
@@ -311,7 +320,7 @@ export function QuestDetailsDialog({
                     : view.total;
                   const baseReward = quest.step_reward ?? 0;
                   const customRewards = quest.step_rewards ?? [];
-                  const completionBonus = quest.reward_amount;
+                  // Use completionBonus from component scope (resolved for user's country)
                   const currentProgress = view.progress;
                   
                   const steps = Array.from({ length: stepCount }, (_, i) => {
@@ -383,7 +392,7 @@ export function QuestDetailsDialog({
                   const totalDays = view.total;
                   const baseReward = quest.step_reward ?? 0;
                   const customRewards = quest.step_rewards ?? [];
-                  const completionBonus = quest.reward_amount;
+                  // Use completionBonus from component scope (resolved for user's country)
                   const completedDays = active?.checkin_days?.filter((d) => d.completed_at) ?? [];
                   
                   const days = Array.from({ length: totalDays }, (_, i) => {
@@ -638,7 +647,7 @@ export function QuestDetailsDialog({
               <section className="rounded-xl border border-primary/30 bg-primary/5 p-3 text-center">
                 <p className="text-sm font-semibold text-primary">All Steps Completed!</p>
                 <p className="mt-1 text-xs text-primary/80">
-                  You earned {formatReward(quest.reward_amount)}
+                  You earned {formatReward(completionBonus)}
                 </p>
               </section>
             )}
@@ -684,8 +693,8 @@ export function QuestDetailsDialog({
                 </p>
                 <p className="mt-1 text-xs text-primary/80">
                   {credited
-                    ? `You earned ${formatReward(quest.reward_amount)}`
-                    : `${formatReward(quest.reward_amount)} waiting for you`}
+                    ? `You earned ${formatReward(completionBonus)}`
+                    : `${formatReward(completionBonus)} waiting for you`}
                 </p>
               </section>
             )}
@@ -735,7 +744,7 @@ function NetworkQuestProviderGrid({
   credited,
   open,
 }: {
-  quest: QuestCardQuest;
+  quest: QuestCardQuest & { yourReward?: number };
   active?: QuestSessionView;
   credited: boolean;
   open: boolean;
@@ -805,7 +814,7 @@ function NetworkQuestProviderGrid({
     }
   };
 
-  // Calculate rewards
+  // Calculate rewards - use yourReward if available (resolved for user's country)
   const requiredCount = quest.required_count ?? 3;
   const baseReward = quest.step_reward ?? 0;
   const customRewards = quest.step_rewards ?? [];
@@ -813,7 +822,7 @@ function NetworkQuestProviderGrid({
   for (let i = 0; i < requiredCount; i++) {
     totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
   }
-  const completionBonus = quest.reward_amount;
+  const completionBonus = (quest as any).yourReward ?? quest.reward_amount;
   const totalReward = totalStepRewards + completionBonus;
 
   const providers = progress?.providers ?? [];
@@ -1195,7 +1204,7 @@ function SurveyQuestFeed({
           Complete surveys from the list above. You'll earn <strong>80% of the survey payout</strong>{" "}
           plus a <strong>${(quest.step_reward ?? 0).toFixed(2)} step reward</strong> per survey.
           After completing all {required} surveys, you'll receive a{" "}
-          <strong>${quest.reward_amount.toFixed(2)} completion bonus</strong>.
+          <strong>${completionBonus.toFixed(2)} completion bonus</strong>.
         </span>
       </section>
     </>
