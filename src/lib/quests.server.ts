@@ -2848,12 +2848,16 @@ export async function submitVideoCodeImpl(
       .eq("id", session.id)
       .eq("status", "started");
 
-    const finalBonus = Number(quest.video_final_bonus);
-    if (finalBonus > 0) {
+    const userCountry = await getUserCountryForReward(userId);
+    // For video quests, video_final_bonus is treated as reward_amount
+    const questForResolve = { ...quest, reward_amount: quest.video_final_bonus };
+    const resolvedBonus = resolveQuestReward(questForResolve, userCountry);
+    
+    if (resolvedBonus > 0) {
       await finishQuestSession(
         userId,
         session.id as string,
-        finalBonus,
+        resolvedBonus,
         `Video quest — ${quest.label}`,
       );
     }
@@ -2862,7 +2866,7 @@ export async function submitVideoCodeImpl(
       success: true,
       reward: credited,
       completed: true,
-      finalBonus,
+      finalBonus: resolvedBonus,
       total,
     };
   }
