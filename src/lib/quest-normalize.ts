@@ -13,6 +13,8 @@ export function normalizeQuest(row: QuestRow): QuestRow {
   return {
     ...row,
     reward_amount: Number(row.reward_amount ?? 0),
+    tier1_countries: Array.isArray(row.tier1_countries) ? row.tier1_countries : [],
+    tier1_reward_amount: row.tier1_reward_amount != null ? Number(row.tier1_reward_amount) : null,
     step_reward: Number(row.step_reward ?? 0),
     step_rewards: Array.isArray(row.step_rewards) ? row.step_rewards.map((r) => Number(r)) : null,
     ads_required: Number(row.ads_required ?? 0),
