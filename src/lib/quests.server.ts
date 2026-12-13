@@ -1079,7 +1079,8 @@ export async function completeLockerQuestImpl(userId: string, questKey: string, 
   const issuedStep = Number(session.data.issued_step ?? 0);
 
   if (session.data.status === "verified") {
-    const reward = Number(quest.reward_amount);
+    const userCountry = await getUserCountryForReward(userId);
+    const reward = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
@@ -1176,7 +1177,8 @@ export async function completeLockerQuestImpl(userId: string, questKey: string, 
     .eq("id", session.data.id)
     .eq("status", "started");
 
-  const completionBonus = Number(quest.reward_amount);
+  const userCountry = await getUserCountryForReward(userId);
+  const completionBonus = resolveQuestReward(quest, userCountry);
   await finishQuestSession(
     userId,
     session.data.id as string,
@@ -1272,7 +1274,8 @@ export async function completeShortlinkStepImpl(
   if (!session.data) throw new Error("No active session for this quest.");
 
   if (session.data.status === "verified") {
-    const reward = Number(quest.reward_amount);
+    const userCountry = await getUserCountryForReward(userId);
+    const reward = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
@@ -1351,7 +1354,8 @@ export async function completeShortlinkStepImpl(
       })
       .eq("id", session.data.id)
       .eq("status", "started");
-    const completionBonus = Number(quest.reward_amount);
+    const userCountry = await getUserCountryForReward(userId);
+    const completionBonus = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
@@ -1598,10 +1602,12 @@ async function completeCheckinDay(
 
   if (totalCompletedDays >= quest.total_days) {
     // Quest complete! Credit completion bonus
+    const userCountry = await getUserCountryForReward(userId);
+    const completionBonus = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       sessionId,
-      quest.reward_amount,
+      completionBonus,
       `Quest completed: ${quest.label}`,
     );
   }
