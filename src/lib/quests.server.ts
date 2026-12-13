@@ -313,6 +313,9 @@ export async function listActiveQuestsImpl(
     ? await fetchLockInputs(userId)
     : { lifetimeEarned: 0, lifetimeWithdrawn: 0 };
 
+  // Get user's country for reward resolution
+  const userCountry = userId ? await getUserCountryForReward(userId) : null;
+
   // NOTE: Auto-start has been moved to ensureCheckinSessionImpl()
   // Client should call ensureCheckinSession after loading quests
   // This keeps listActiveQuests as a pure read operation
@@ -327,7 +330,11 @@ export async function listActiveQuestsImpl(
           lifetimeWithdrawn,
         )
       : { is_locked: false, unlock_reason: null };
-    return { ...quest, ...lockState };
+    
+    // Resolve reward for this user's country
+    const yourReward = userCountry ? resolveQuestReward(quest, userCountry) : quest.reward_amount;
+    
+    return { ...quest, ...lockState, yourReward };
   });
 }
 
@@ -2465,12 +2472,18 @@ export async function getNetworkQuestProgressImpl(
 // ========== Feed Quest Functions ==========
 /**
  * Get active quest by key (with lock validation).
+ * Returns quest with yourReward resolved for the user's country.
  */
-export async function getActiveQuestByKey(userId: string, key: string): Promise<QuestRow | null> {
+export async function getActiveQuestByKey(userId: string, key: string): Promise<(QuestRow & { yourReward: number }) | null> {
   try {
     const quest = await getQuestByKey(key);
     await assertQuestNotLocked(userId, quest);
-    return quest;
+    
+    // Resolve reward for this user's country
+    const userCountry = await getUserCountryForReward(userId);
+    const yourReward = resolveQuestReward(quest, userCountry);
+    
+    return { ...quest, yourReward };
   } catch {
     return null;
   }
