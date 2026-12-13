@@ -289,29 +289,29 @@ const SurveyTaskCard = memo(function SurveyTaskCard({ task }: SurveyTaskCardProp
   };
 
   return (
-    <div className="surface-card p-4" data-testid={`survey-task-card-${task.id}`}>
+    <div className="surface-card flex h-full min-h-[200px] flex-col p-4" data-testid={`survey-task-card-${task.id}`}>
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/20 px-2 py-1 text-[10px] font-bold text-blue-600 dark:text-blue-400">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-blue-500/20 px-2 py-1 text-[10px] font-bold text-blue-600 dark:text-blue-400">
             <FileText className="size-3" />
             Auto Survey
           </span>
           {task.daily_limit > 0 && (
-            <span className="inline-flex items-center rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
               Limit: {task.daily_limit}/day
             </span>
           )}
         </div>
         <div className="shrink-0 text-right">
-          <p className="text-amount text-xl leading-none text-gold-dark">
+          <p className="text-amount whitespace-nowrap text-xl leading-none text-gold-dark">
             {formatReward(task.reward_amount)}
           </p>
-          <p className="mt-1 text-[10px] text-muted-foreground">
+          <p className="mt-1 whitespace-nowrap text-[10px] text-muted-foreground">
             {task.network === "cpx" ? "CPX" : "TheoremReach"}
           </p>
         </div>
       </div>
-      <div className="mt-4">
+      <div className="mt-4 flex-1">
         <p className="font-bold">{task.title}</p>
         <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">
           Complete surveys and earn a fixed reward. No proof required.
@@ -426,22 +426,22 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
   };
 
   return (
-    <div className="surface-card p-4" data-testid={`offer-task-card-${task.id}`}>
+    <div className="surface-card flex h-full min-h-[200px] flex-col p-4" data-testid={`offer-task-card-${task.id}`}>
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2 py-1 text-[10px] font-bold text-purple-600 dark:text-purple-400">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-purple-500/20 px-2 py-1 text-[10px] font-bold text-purple-600 dark:text-purple-400">
             <ShieldCheck className="size-3" />
             Auto Offer
           </span>
         </div>
         <div className="shrink-0 text-right">
-          <p className="text-amount text-xl leading-none text-gold-dark">
+          <p className="text-amount whitespace-nowrap text-xl leading-none text-gold-dark">
             {formatReward(task.reward_amount)}
           </p>
-          <p className="mt-1 text-[10px] text-muted-foreground">{task.provider_name || "Network"}</p>
+          <p className="mt-1 whitespace-nowrap text-[10px] text-muted-foreground">{task.provider_name || "Network"}</p>
         </div>
       </div>
-      <div className="mt-4">
+      <div className="mt-4 flex-1">
         <p className="font-bold">{task.title}</p>
         <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">
           {task.description || "Complete this network offer for a fixed reward. No proof required."}
