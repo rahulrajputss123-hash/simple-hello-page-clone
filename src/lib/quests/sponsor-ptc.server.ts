@@ -562,7 +562,9 @@ export async function completeSponsorStepImpl(
       .eq("id", ptcSession.quest_session_id)
       .eq("status", "started");
 
-    const reward = Number(quest.reward_amount);
+    const { getUserCountryForReward, resolveQuestReward } = await import("../quests.server");
+    const userCountry = await getUserCountryForReward(userId);
+    const reward = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       ptcSession.quest_session_id as string,

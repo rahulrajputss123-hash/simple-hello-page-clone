@@ -117,7 +117,9 @@ export async function completeTimedPtcStepImpl(
   }
 
   if (session.data.status === "verified") {
-    const reward = Number(quest.reward_amount);
+    const { getUserCountryForReward, resolveQuestReward } = await import("../quests.server");
+    const userCountry = await getUserCountryForReward(userId);
+    const reward = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
@@ -221,7 +223,9 @@ export async function completeTimedPtcStepImpl(
       .eq("id", session.data.id)
       .eq("status", "started");
 
-    const reward = Number(quest.reward_amount);
+    const { getUserCountryForReward, resolveQuestReward } = await import("../quests.server");
+    const userCountry = await getUserCountryForReward(userId);
+    const reward = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
