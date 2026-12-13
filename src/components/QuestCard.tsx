@@ -94,15 +94,18 @@ export const QuestCard = memo(function QuestCard({
   );
 
   // Calculate total reward for step-based quests
+  // Use yourReward (resolved for user's country) instead of reward_amount for completion bonus
+  const completionBonus = (quest as any).yourReward ?? quest.reward_amount;
+  
   const displayReward = (() => {
     if (quest.quest_type === "ads") {
-      return quest.reward_amount; // Ads quests: reward_amount is the only reward
+      return completionBonus; // Ads quests: completion bonus is the only reward
     }
     if (quest.quest_type === "survey") {
       // Survey quests: step reward per survey + completion bonus
       const requiredSurveys = quest.required_surveys ?? 5;
       const stepReward = quest.step_reward ?? 0;
-      return requiredSurveys * stepReward + quest.reward_amount;
+      return requiredSurveys * stepReward + completionBonus;
     }
     if (quest.quest_type === "network") {
       // Network quests: sum all step rewards + completion bonus
@@ -113,7 +116,7 @@ export const QuestCard = memo(function QuestCard({
       for (let i = 0; i < requiredCount; i++) {
         totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
       }
-      return totalStepRewards + quest.reward_amount;
+      return totalStepRewards + completionBonus;
     }
     if (
       quest.quest_type === "feed_ptc" ||
@@ -128,7 +131,7 @@ export const QuestCard = memo(function QuestCard({
       for (let i = 0; i < stepsCount; i++) {
         totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
       }
-      return totalStepRewards + quest.reward_amount;
+      return totalStepRewards + completionBonus;
     }
     if (quest.quest_type === "checkin") {
       // Checkin: sum all step rewards (per-day) + completion bonus
@@ -139,7 +142,7 @@ export const QuestCard = memo(function QuestCard({
       for (let i = 0; i < totalDays; i++) {
         totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
       }
-      return totalStepRewards + quest.reward_amount;
+      return totalStepRewards + completionBonus;
     }
     if (quest.quest_type === "timed_ptc") {
       // Timed PTC: sum all step rewards + completion bonus
@@ -150,7 +153,7 @@ export const QuestCard = memo(function QuestCard({
       for (let i = 0; i < timedSteps; i++) {
         totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
       }
-      return totalStepRewards + quest.reward_amount;
+      return totalStepRewards + completionBonus;
     }
     // Step-based quests (shortlink/locker): sum step rewards + completion bonus
     const stepCount = total;
@@ -160,8 +163,11 @@ export const QuestCard = memo(function QuestCard({
     for (let i = 0; i < stepCount; i++) {
       totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
     }
-    return totalStepRewards + quest.reward_amount;
+    return totalStepRewards + completionBonus;
   })();
+  
+  // Check if user is in tier-1 country (yourReward > reward_amount)
+  const isTier1User = (quest as any).yourReward && (quest as any).yourReward > quest.reward_amount;
 
   const detail = locked
     ? (lockLabel ?? "This quest is currently locked")
@@ -306,16 +312,26 @@ export const QuestCard = memo(function QuestCard({
               className="block text-[9px] font-bold uppercase leading-none tracking-[0.11em]"
               style={{ color: INK_FAINT }}
             >
-              Reward
+              {isTier1User ? "Your Reward" : "Reward"}
             </span>
-            <span className="mt-1 flex items-center justify-end gap-1.5">
-              <CoinMark />
-              <span
-                className="text-[17px] font-bold leading-none [font-variant-numeric:tabular-nums]"
-                style={{ color: INK, fontFamily: DISPLAY_FONT }}
-              >
-                {formatReward(displayReward)}
+            <span className="mt-1 flex flex-col items-end gap-0.5">
+              <span className="flex items-center gap-1.5">
+                <CoinMark />
+                <span
+                  className="text-[17px] font-bold leading-none [font-variant-numeric:tabular-nums]"
+                  style={{ color: INK, fontFamily: DISPLAY_FONT }}
+                >
+                  {formatReward(displayReward)}
+                </span>
               </span>
+              {isTier1User && (
+                <span
+                  className="text-[8px] font-semibold uppercase tracking-wide"
+                  style={{ color: accent.medium }}
+                >
+                  Your country
+                </span>
+              )}
             </span>
           </span>
         </div>
