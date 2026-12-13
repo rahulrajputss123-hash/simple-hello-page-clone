@@ -814,7 +814,7 @@ function MicrotasksPage() {
               <Skeleton className="h-32 rounded-2xl" />
             </div>
           ) : (
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-3 space-y-3 md:grid md:grid-cols-2 md:gap-3 md:space-y-0 lg:grid-cols-3">
               {surveyTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <SurveyTaskCard key={task.id} task={task} />
               ))}
@@ -841,7 +841,7 @@ function MicrotasksPage() {
               <Skeleton className="h-32 rounded-2xl" />
             </div>
           ) : (
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-3 space-y-3 md:grid md:grid-cols-2 md:gap-3 md:space-y-0 lg:grid-cols-3">
               {offerTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").map((task: any) => (
                 <OfferTaskCard key={task.id} task={task} />
               ))}
