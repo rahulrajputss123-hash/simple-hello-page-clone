@@ -15,6 +15,82 @@ import { normalizeQuest } from "./quest-normalize";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabaseAdmin as unknown as { from: (t: string) => any };
 
+// Default tier-1 countries (pre-filled for new quests, admin can edit per quest)
+export const DEFAULT_TIER1_COUNTRIES = [
+  "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+  "GB", "NO", "CH", "IS", "LI", "MC", "SM", "AD", "VA", "AL", "BA", "ME", "MK", "RS", "XK", "MD", "UA", "RU", "BY", "KR", "JP"
+];
+
+/**
+ * Resolves the quest reward for a given user country.
+ * Returns tier1_reward_amount if the country is in tier1_countries and tier1_reward_amount is set,
+ * otherwise returns the base reward_amount.
+ * 
+ * @param quest - The quest object with reward_amount, tier1_countries, and tier1_reward_amount
+ * @param countryCode - The user's ISO-3166 alpha-2 country code (upper-case), or null
+ * @returns The resolved reward amount
+ */
+export function resolveQuestReward(
+  quest: Pick<QuestRow, 'reward_amount' | 'tier1_countries' | 'tier1_reward_amount'>,
+  countryCode: string | null
+): number {
+  // If no tier-1 reward is set, use base reward
+  if (quest.tier1_reward_amount == null) {
+    return Number(quest.reward_amount);
+  }
+  
+  // If no country code, use base reward
+  if (!countryCode) {
+    return Number(quest.reward_amount);
+  }
+  
+  // If country is in tier-1 list, use tier-1 reward
+  const tier1Countries = quest.tier1_countries || [];
+  if (tier1Countries.includes(countryCode.toUpperCase())) {
+    return Number(quest.tier1_reward_amount);
+  }
+  
+  // Otherwise use base reward
+  return Number(quest.reward_amount);
+}
+
+/**
+ * Gets the user's country for quest reward resolution.
+ * Returns the profile country if it matches the IP country (or if IP country is unknown).
+ * Returns null if profile country differs from IP country (security measure).
+ * If profile country is missing, returns IP country for tier decision (and logs it).
+ * 
+ * @param userId - The user's ID
+ * @returns The resolved country code (upper-case ISO-3166 alpha-2) or null
+ */
+export async function getUserCountryForReward(userId: string): Promise<string | null> {
+  const { detectCountryFromRequest } = await import("./offers/geo.server");
+  const { getUserCountry } = await import("./profile.server");
+  
+  const ipCountry = detectCountryFromRequest();
+  const profileCountry = await getUserCountry(userId);
+  
+  // If both exist and differ, return null (pay base reward for security)
+  if (profileCountry && ipCountry && profileCountry !== ipCountry) {
+    console.log(`[quest-reward] Country mismatch for user ${userId}: profile=${profileCountry}, ip=${ipCountry}. Using base reward.`);
+    return null;
+  }
+  
+  // If profile country exists and matches (or IP is unknown), use it
+  if (profileCountry) {
+    return profileCountry;
+  }
+  
+  // If profile country is missing, use IP only and log it
+  if (ipCountry) {
+    console.log(`[quest-reward] Profile country missing for user ${userId}, using IP country: ${ipCountry}`);
+    return ipCountry;
+  }
+  
+  // No country available
+  return null;
+}
+
 export type ShortlinkStep = { network: string; url: string };
 
 export type TimedStep = { ad_network: string; push_network: string };
@@ -165,6 +241,10 @@ export type QuestRow = {
   required_lifetime_earned: number | null;
   /** When true, quest is only shown and allowed in the native app. Hidden on web. */
   app_only: boolean;
+  /** Tier-1 countries (ISO-3166 alpha-2 codes, upper-case) that receive tier1_reward_amount. */
+  tier1_countries: string[];
+  /** Reward amount for tier-1 countries. NULL means use reward_amount for all countries. */
+  tier1_reward_amount: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -233,6 +313,9 @@ export async function listActiveQuestsImpl(
     ? await fetchLockInputs(userId)
     : { lifetimeEarned: 0, lifetimeWithdrawn: 0 };
 
+  // Get user's country for reward resolution
+  const userCountry = userId ? await getUserCountryForReward(userId) : null;
+
   // NOTE: Auto-start has been moved to ensureCheckinSessionImpl()
   // Client should call ensureCheckinSession after loading quests
   // This keeps listActiveQuests as a pure read operation
@@ -247,7 +330,11 @@ export async function listActiveQuestsImpl(
           lifetimeWithdrawn,
         )
       : { is_locked: false, unlock_reason: null };
-    return { ...quest, ...lockState };
+    
+    // Resolve reward for this user's country
+    const yourReward = userCountry ? resolveQuestReward(quest, userCountry) : quest.reward_amount;
+    
+    return { ...quest, ...lockState, yourReward };
   });
 }
 
@@ -999,7 +1086,8 @@ export async function completeLockerQuestImpl(userId: string, questKey: string, 
   const issuedStep = Number(session.data.issued_step ?? 0);
 
   if (session.data.status === "verified") {
-    const reward = Number(quest.reward_amount);
+    const userCountry = await getUserCountryForReward(userId);
+    const reward = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
@@ -1096,7 +1184,8 @@ export async function completeLockerQuestImpl(userId: string, questKey: string, 
     .eq("id", session.data.id)
     .eq("status", "started");
 
-  const completionBonus = Number(quest.reward_amount);
+  const userCountry = await getUserCountryForReward(userId);
+  const completionBonus = resolveQuestReward(quest, userCountry);
   await finishQuestSession(
     userId,
     session.data.id as string,
@@ -1192,7 +1281,8 @@ export async function completeShortlinkStepImpl(
   if (!session.data) throw new Error("No active session for this quest.");
 
   if (session.data.status === "verified") {
-    const reward = Number(quest.reward_amount);
+    const userCountry = await getUserCountryForReward(userId);
+    const reward = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
@@ -1271,7 +1361,8 @@ export async function completeShortlinkStepImpl(
       })
       .eq("id", session.data.id)
       .eq("status", "started");
-    const completionBonus = Number(quest.reward_amount);
+    const userCountry = await getUserCountryForReward(userId);
+    const completionBonus = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       session.data.id as string,
@@ -1518,10 +1609,12 @@ async function completeCheckinDay(
 
   if (totalCompletedDays >= quest.total_days) {
     // Quest complete! Credit completion bonus
+    const userCountry = await getUserCountryForReward(userId);
+    const completionBonus = resolveQuestReward(quest, userCountry);
     await finishQuestSession(
       userId,
       sessionId,
-      quest.reward_amount,
+      completionBonus,
       `Quest completed: ${quest.label}`,
     );
   }
@@ -2379,12 +2472,18 @@ export async function getNetworkQuestProgressImpl(
 // ========== Feed Quest Functions ==========
 /**
  * Get active quest by key (with lock validation).
+ * Returns quest with yourReward resolved for the user's country.
  */
-export async function getActiveQuestByKey(userId: string, key: string): Promise<QuestRow | null> {
+export async function getActiveQuestByKey(userId: string, key: string): Promise<(QuestRow & { yourReward: number }) | null> {
   try {
     const quest = await getQuestByKey(key);
     await assertQuestNotLocked(userId, quest);
-    return quest;
+    
+    // Resolve reward for this user's country
+    const userCountry = await getUserCountryForReward(userId);
+    const yourReward = resolveQuestReward(quest, userCountry);
+    
+    return { ...quest, yourReward };
   } catch {
     return null;
   }
@@ -2762,12 +2861,16 @@ export async function submitVideoCodeImpl(
       .eq("id", session.id)
       .eq("status", "started");
 
-    const finalBonus = Number(quest.video_final_bonus);
-    if (finalBonus > 0) {
+    const userCountry = await getUserCountryForReward(userId);
+    // For video quests, video_final_bonus is treated as reward_amount
+    const questForResolve = { ...quest, reward_amount: quest.video_final_bonus };
+    const resolvedBonus = resolveQuestReward(questForResolve, userCountry);
+    
+    if (resolvedBonus > 0) {
       await finishQuestSession(
         userId,
         session.id as string,
-        finalBonus,
+        resolvedBonus,
         `Video quest — ${quest.label}`,
       );
     }
@@ -2776,7 +2879,7 @@ export async function submitVideoCodeImpl(
       success: true,
       reward: credited,
       completed: true,
-      finalBonus,
+      finalBonus: resolvedBonus,
       total,
     };
   }

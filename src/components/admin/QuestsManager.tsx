@@ -79,6 +79,8 @@ type FormState = {
     | "video";
   adsRequired: string;
   rewardAmount: string;
+  tier1Countries: string;
+  tier1RewardAmount: string;
   stepReward: string;
   stepRewards: string;
   shortlinkSteps: ShortlinkStep[];
@@ -223,6 +225,8 @@ const emptyForm = (): FormState => ({
   questType: "ads",
   adsRequired: "5",
   rewardAmount: "1",
+  tier1Countries: "AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, PL, PT, RO, SK, SI, ES, SE, GB, NO, CH, IS, LI, MC, SM, AD, VA, AL, BA, ME, MK, RS, XK, MD, UA, RU, BY, KR, JP",
+  tier1RewardAmount: "",
   stepReward: "0",
   stepRewards: "",
   shortlinkSteps: [
@@ -341,6 +345,13 @@ export function QuestsManager() {
           questType: state.questType,
           adsRequired: Number(state.adsRequired) || 0,
           rewardAmount: Number(state.rewardAmount) || 0,
+          tier1Countries: state.tier1Countries.trim()
+            ? state.tier1Countries
+                .split(",")
+                .map((c) => c.trim().toUpperCase())
+                .filter(Boolean)
+            : [],
+          tier1RewardAmount: state.tier1RewardAmount.trim() ? Number(state.tier1RewardAmount) : null,
           stepReward: Number(state.stepReward) || 0,
           stepRewards: state.stepRewards.trim()
             ? state.stepRewards
@@ -514,6 +525,14 @@ export function QuestsManager() {
       questType: quest.quest_type,
       adsRequired: String(quest.ads_required ?? 0),
       rewardAmount: String(quest.reward_amount ?? 0),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      tier1Countries: Array.isArray((quest as any).tier1_countries)
+        ? (quest as any).tier1_countries.join(", ")
+        : "",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      tier1RewardAmount: (quest as any).tier1_reward_amount !== null && (quest as any).tier1_reward_amount !== undefined
+        ? String((quest as any).tier1_reward_amount)
+        : "",
       stepReward: String(quest.step_reward ?? 0),
       stepRewards: quest.step_rewards?.join(", ") ?? "",
       // Load exactly the steps that were saved (1-10). No padding to a fixed
@@ -672,6 +691,10 @@ export function QuestsManager() {
     form &&
     form.key.trim().length >= 2 &&
     form.label.trim().length >= 1 &&
+    // Tier-1 validation: if tier1_reward_amount is set, tier1_countries must not be empty
+    (form.tier1RewardAmount.trim() ? form.tier1Countries.trim().length > 0 : true) &&
+    // Tier-1 reward must be non-negative
+    (!form.tier1RewardAmount.trim() || Number(form.tier1RewardAmount) >= 0) &&
     (form.questType === "ads"
       ? Number(form.adsRequired) > 0
       : form.questType === "locker"
@@ -722,7 +745,11 @@ export function QuestsManager() {
       ? "Quest key must be at least 2 characters"
       : form.label.trim().length < 1
         ? "Quest label is required"
-        : form.questType === "ads" && Number(form.adsRequired) <= 0
+        : form.tier1RewardAmount.trim() && !form.tier1Countries.trim()
+          ? "Tier-1 countries required when tier-1 reward is set"
+          : form.tier1RewardAmount.trim() && Number(form.tier1RewardAmount) < 0
+            ? "Tier-1 reward must be non-negative"
+            : form.questType === "ads" && Number(form.adsRequired) <= 0
           ? "Ads required must be greater than 0"
           : form.questType === "locker" && filledLockerUrls.length > LOCKER_MAX_URLS
             ? `Cannot have more than ${LOCKER_MAX_URLS} locker URLs`
@@ -933,7 +960,7 @@ export function QuestsManager() {
                       onChange={(event) => setForm({ ...form, icon: event.target.value })}
                     />
                   </Field>
-                  <Field label="Final bonus (on completion) ($)">
+                  <Field label="All other countries reward ($)">
                     <Input
                       inputMode="decimal"
                       value={form.rewardAmount}
@@ -941,6 +968,39 @@ export function QuestsManager() {
                     />
                   </Field>
                 </div>
+                
+                {/* Country-tier rewards section */}
+                <div className="space-y-2 rounded-lg border border-dashed border-blue-500/40 bg-blue-50/50 dark:bg-blue-950/20 p-3">
+                  <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                    🌍 Country-Tier Rewards (Optional)
+                  </p>
+                  <div className="grid grid-cols-1 gap-3">
+                    <Field label="Tier-1 Countries (comma-separated ISO codes)">
+                      <Input
+                        value={form.tier1Countries}
+                        placeholder="US, GB, DE, FR, CA..."
+                        onChange={(event) => setForm({ ...form, tier1Countries: event.target.value })}
+                      />
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Pre-filled with EU+UK+Norway+Switzerland+Korea+Japan. Edit as needed.
+                      </p>
+                    </Field>
+                    <Field label="Tier-1 Reward Amount ($, optional)">
+                      <Input
+                        inputMode="decimal"
+                        value={form.tier1RewardAmount}
+                        placeholder="Leave empty to use base reward"
+                        onChange={(event) => setForm({ ...form, tier1RewardAmount: event.target.value })}
+                      />
+                    </Field>
+                    {form.tier1RewardAmount && form.rewardAmount && (
+                      <div className="text-sm text-blue-600 dark:text-blue-400 bg-white dark:bg-gray-900 rounded p-2">
+                        💡 Preview: Tier-1 users earn ${Number(form.tier1RewardAmount) || 0}, all others earn ${Number(form.rewardAmount) || 0}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 {(form.questType === "shortlink" || form.questType === "locker") && (
                   <div className="space-y-2 rounded-lg border border-dashed border-primary/40 bg-background-alt p-3">
                     <p className="text-xs font-semibold text-primary">
