@@ -291,7 +291,7 @@ const SurveyTaskCard = memo(function SurveyTaskCard({ task }: SurveyTaskCardProp
   return (
     <div className="surface-card p-4" data-testid={`survey-task-card-${task.id}`}>
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap md:flex-nowrap gap-1.5">
+        <div className="flex min-w-0 flex-wrap gap-1.5">
           <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/20 px-2 py-1 text-[10px] font-bold text-blue-600 dark:text-blue-400">
             <FileText className="size-3" />
             Auto Survey
@@ -428,7 +428,7 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
   return (
     <div className="surface-card p-4" data-testid={`offer-task-card-${task.id}`}>
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap md:flex-nowrap gap-1.5">
+        <div className="flex min-w-0 flex-wrap gap-1.5">
           <span className="inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2 py-1 text-[10px] font-bold text-purple-600 dark:text-purple-400">
             <ShieldCheck className="size-3" />
             Auto Offer
