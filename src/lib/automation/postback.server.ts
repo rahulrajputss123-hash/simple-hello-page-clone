@@ -1066,8 +1066,10 @@ async function processQuestTokenPostback(
 
       if (sessionUpdate?.status === "verified") {
         try {
-          const { finishQuestSession } = await import("../quests.server");
-          await finishQuestSession(userId, session.id, normalizedQuest.reward_amount, `Feed Quest: ${normalizedQuest.label}`);
+          const { finishQuestSession, getUserCountryForReward, resolveQuestReward } = await import("../quests.server");
+          const userCountry = await getUserCountryForReward(userId);
+          const completionBonus = resolveQuestReward(normalizedQuest, userCountry);
+          await finishQuestSession(userId, session.id, completionBonus, `Feed Quest: ${normalizedQuest.label}`);
           
           await logAutomation({
             eventType: "quest_automation",
@@ -1348,11 +1350,13 @@ async function processQuestTokenPostback(
         context: { questKey: session.quest_key, sessionId: session.id },
       });
 
-      const { finishQuestSession } = await import("../quests.server");
+      const { finishQuestSession, getUserCountryForReward, resolveQuestReward } = await import("../quests.server");
+      const userCountry = await getUserCountryForReward(userId);
+      const resolvedReward = resolveQuestReward(normalizedQuest, userCountry);
       await finishQuestSession(
         userId,
         session.id,
-        normalizedQuest.reward_amount,
+        resolvedReward,
         `Network Quest: ${normalizedQuest.label}`,
       );
     }
@@ -1471,7 +1475,7 @@ async function processSurveyQuestProgress(params: {
   const questKeys = sessions.map(s => s.quest_key);
   const { data: quests, error: questsError } = await db
     .from("quests")
-    .select("key, quest_type, label, required_surveys, step_reward, step_rewards, reward_amount, allowed_networks, min_payout_usd")
+    .select("key, quest_type, label, required_surveys, step_reward, step_rewards, reward_amount, tier1_countries, tier1_reward_amount, allowed_networks, min_payout_usd")
     .in("key", questKeys);
 
   if (questsError) {
@@ -1654,12 +1658,13 @@ async function processSurveyQuestProgress(params: {
         .maybeSingle();
 
       if (sessionUpdate?.status === "verified") {
-        const { finishQuestSession } = await import("../quests.server");
-        const finalBonus = Number(quest.reward_amount ?? 0);
+        const { finishQuestSession, getUserCountryForReward, resolveQuestReward } = await import("../quests.server");
+        const userCountry = await getUserCountryForReward(userId);
+        const resolvedReward = resolveQuestReward(quest, userCountry);
         await finishQuestSession(
           userId,
           session.id,
-          finalBonus,
+          resolvedReward,
           `Survey Quest: ${quest.label}`,
         );
 
@@ -1670,8 +1675,8 @@ async function processSurveyQuestProgress(params: {
           providerId: provider.id,
           userId,
           referenceId: conversionId,
-          message: `Survey quest completed: ${quest.label} (${requiredSurveys}/${requiredSurveys}), final bonus $${finalBonus.toFixed(2)}`,
-          context: { questKey: session.quest_key, sessionId: session.id, finalBonus },
+          message: `Survey quest completed: ${quest.label} (${requiredSurveys}/${requiredSurveys}), final bonus $${resolvedReward.toFixed(2)}`,
+          context: { questKey: session.quest_key, sessionId: session.id, finalBonus: resolvedReward },
         });
       }
     }
