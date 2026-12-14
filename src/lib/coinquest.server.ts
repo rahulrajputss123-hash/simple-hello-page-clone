@@ -388,10 +388,10 @@ export async function creditWallet(
     }
   }
 
-  // Process task referral completion ONLY for real Task section completions
-  // NOT for offer feed (SDK offerwall) completions
-  // source="offer" is for offer feed, source="offer_task" is for Task section offer tasks
-  if (!result.duplicate && ["quest", "survey_task", "microtask", "offer_task", "special_task"].includes(source)) {
+  // Process task referral completion for DIRECT creditWallet calls
+  // Sources: quest, task (microtasks + special tasks)
+  // Note: offer_task and survey_task use database RPCs, hooked separately
+  if (!result.duplicate && ["quest", "task"].includes(source)) {
     try {
       // Get user's country for eligibility check
       const { data: profile } = await supabaseAdmin
@@ -400,26 +400,25 @@ export async function creditWallet(
         .eq("id", userId)
         .maybeSingle();
 
-      let completionType: "offer_task" | "survey_task" | "microtask" | "quest" | "special_task";
       if (source === "quest") {
-        completionType = "quest";
-      } else if (source === "survey_task") {
-        completionType = "survey_task";
-      } else if (source === "microtask") {
-        completionType = "microtask";
-      } else if (source === "offer_task") {
-        completionType = "offer_task";
+        await processTaskReferralCompletion({
+          userId,
+          completionType: "quest",
+          completionReferenceId: referenceId,
+          completionAmountUsd: amount,
+          userCountry: profile?.country || null,
+        });
       } else {
-        completionType = "special_task";
+        // source="task" is used for both microtasks and special tasks
+        // Can't distinguish here, but both qualify
+        await processTaskReferralCompletion({
+          userId,
+          completionType: "microtask",
+          completionReferenceId: referenceId,
+          completionAmountUsd: amount,
+          userCountry: profile?.country || null,
+        });
       }
-
-      await processTaskReferralCompletion({
-        userId,
-        completionType,
-        completionReferenceId: referenceId,
-        completionAmountUsd: amount,
-        userCountry: profile?.country || null,
-      });
     } catch (error) {
       // Task referral automation must never fail the credit
       console.error("[task-referral] completion processing failed", { userId, source, error });
@@ -2972,6 +2971,21 @@ function getIpFromRequest(request?: any): string | null {
 }
 
 /**
+ * Detect country from request headers (Cloudflare CF-IPCountry)
+ */
+function getCountryFromRequest(request?: any): string | null {
+  if (!request) return null;
+  
+  // Cloudflare sets CF-IPCountry header
+  const country = request.headers?.get?.('cf-ipcountry') ?? request.headers?.['cf-ipcountry'];
+  if (country && typeof country === 'string' && country !== 'XX') {
+    return country.toUpperCase();
+  }
+  
+  return null;
+}
+
+/**
  * Process a task referral signup when a user signs up with ?tref=CODE
  * Called from ensureProfileImpl after profile creation
  */
@@ -2979,12 +2993,13 @@ export async function processTaskReferralSignup(input: {
   userId: string;
   taskReferralCode: string;
   deviceId?: string | undefined;
-  request?: any; // For extracting IP server-side
+  request?: any; // For extracting IP and country server-side
 }): Promise<void> {
   const { userId, taskReferralCode, deviceId, request } = input;
   
-  // Get IP address server-side
+  // Get IP address and country server-side
   const ipAddress = getIpFromRequest(request);
+  const signupCountry = getCountryFromRequest(request);
 
   // Determine task type from code format (tier1 or all_countries)
   const code = taskReferralCode.trim().toUpperCase();
@@ -3048,7 +3063,7 @@ export async function processTaskReferralSignup(input: {
   }
 
   // Perform VPN check (non-blocking)
-  let vpnDetected = false;
+  let vpnStatus = 'pending';
   let vpnRiskScore: number | null = null;
   
   if (ipAddress && process.env.PROXYCHECK_API_KEY) {
@@ -3062,13 +3077,18 @@ export async function processTaskReferralSignup(input: {
         const result = await response.json();
         const ipData = result[ipAddress];
         if (ipData) {
-          vpnDetected = ipData.proxy === "yes";
+          const isProxy = ipData.proxy === "yes";
+          vpnStatus = isProxy ? 'detected' : 'clean';
           vpnRiskScore = ipData.risk || null;
+        } else {
+          vpnStatus = 'check_failed';
         }
+      } else {
+        vpnStatus = 'check_failed';
       }
     } catch (error) {
       console.error("[task-referral] VPN check failed:", error);
-      // Continue anyway - non-blocking
+      vpnStatus = 'check_failed';
     }
   }
 
@@ -3080,11 +3100,12 @@ export async function processTaskReferralSignup(input: {
       friend_id: userId,
       task_type: taskType,
       referral_code: code,
+      signup_country: signupCountry,
       signup_device_id: deviceId || null,
       signup_ip: ipAddress || null,
-      signup_vpn_detected: vpnDetected,
+      signup_vpn_status: vpnStatus,
       signup_vpn_risk_score: vpnRiskScore,
-      status: "pending",
+      status: 'pending',
     });
 
   if (error) {
@@ -3092,12 +3113,12 @@ export async function processTaskReferralSignup(input: {
     return;
   }
 
-  console.log(`[task-referral] Signup recorded: ${userId} referred by ${referrerId} for ${taskType}`);
+  console.log(`[task-referral] Signup recorded: ${userId} referred by ${referrerId} for ${taskType} (country: ${signupCountry}, VPN: ${vpnStatus})`);
 }
 
 /**
  * Process a task referral completion when a friend completes a qualifying task
- * Called from creditWallet on qualifying completions
+ * Called after wallet credit succeeds for qualifying sources
  */
 export async function processTaskReferralCompletion(input: {
   userId: string;
@@ -3120,10 +3141,6 @@ export async function processTaskReferralCompletion(input: {
     return;
   }
 
-  // VPN status at completion: we rely on the signup VPN check
-  // since we can't easily get IP address at this point without request object
-  const completionVpnStatus = "clean"; // Will be overridden by DB function if signup VPN was detected
-
   // Process each eligible signup
   for (const signup of signups) {
     // Check if this is the first qualifying completion for this signup
@@ -3138,15 +3155,13 @@ export async function processTaskReferralCompletion(input: {
       continue;
     }
 
-    // Call the database payment function
+    // Call the database payment function (corrected signature)
     const { data: result, error } = await supabaseAdmin.rpc("pay_task_referral_reward", {
       p_signup_id: signup.id,
-      p_task_type: signup.task_type,
       p_completion_type: completionType,
       p_completion_reference_id: completionReferenceId || null,
       p_completion_amount_usd: completionAmountUsd,
       p_completion_country: userCountry || null,
-      p_completion_vpn_status: signup.signup_vpn_detected ? "detected" : completionVpnStatus,
     });
 
     if (error) {
@@ -3174,7 +3189,7 @@ export async function processTaskReferralCompletion(input: {
         "task_referral",
       );
     } else {
-      console.warn(`[task-referral] Payment blocked for signup ${signup.id}: ${paymentResult.message}`);
+      console.log(`[task-referral] Payment not ready for signup ${signup.id}: ${paymentResult.message}`);
     }
   }
 }

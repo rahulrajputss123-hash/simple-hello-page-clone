@@ -35,6 +35,7 @@ export default defineConfig({
       'tests/checkin-profile-race.test.ts',
       'tests/marketplace-proof-mode.test.ts',
       'tests/server-timing.test.ts',
+      'tests/task-referral-phase1.test.ts',
     ],
     exclude: [
       '**/node_modules/**',

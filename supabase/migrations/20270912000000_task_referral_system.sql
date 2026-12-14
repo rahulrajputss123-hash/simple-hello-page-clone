@@ -1,16 +1,9 @@
 -- ============================================================================
--- Task Referral System Migration
+-- Task Referral System Migration - Phase 1
 -- ============================================================================
--- This migration creates a complete task referral system where users can
--- invite friends via ?tref= links and earn rewards when their friends
--- complete their first qualifying task.
---
--- Two tasks:
--- - tier1: US/CA/GB/AU/NZ/IE/DE/FR/NL/BE/AT/CH/SE/NO/DK/FI ($1.50 default)
--- - all_countries: Any country ($0.50 default)
---
--- Security: pay_task_referral_reward() uses SET search_path = '' and
--- schema-qualified names. EXECUTE granted only to service_role.
+-- Two tasks: tier1 (admin-editable country list) and all_countries (any)
+-- VPN: pay only when clean; pending/failed retried, never permanently rejected
+-- Limits never permanently reject (allow retry when limits reset)
 -- ============================================================================
 
 -- ============================================================================
@@ -18,42 +11,75 @@
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.task_referral_config (
   task_type text PRIMARY KEY,
-  enabled boolean NOT NULL DEFAULT true,
+  enabled boolean NOT NULL DEFAULT false, -- Disabled by default
   reward_usd numeric(10,2) NOT NULL CHECK (reward_usd > 0),
-  daily_limit integer CHECK (daily_limit > 0),
-  weekly_limit integer CHECK (weekly_limit > 0),
-  monthly_limit integer CHECK (monthly_limit > 0),
+  eligible_countries text[] NOT NULL DEFAULT '{}', -- Admin-editable list for tier1
+  min_friend_earning_usd numeric(10,2) NOT NULL DEFAULT 0,
+  max_friends_per_user integer CHECK (max_friends_per_user > 0),
+  max_friends_per_day integer CHECK (max_friends_per_day > 0),
+  total_budget_usd numeric(10,2) CHECK (total_budget_usd > 0),
+  budget_used_usd numeric(10,2) NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Insert default config for two tasks
-INSERT INTO public.task_referral_config (task_type, enabled, reward_usd, daily_limit, weekly_limit, monthly_limit)
+-- Insert default config (both disabled initially)
+INSERT INTO public.task_referral_config (
+  task_type, 
+  enabled, 
+  reward_usd, 
+  eligible_countries,
+  min_friend_earning_usd,
+  max_friends_per_user,
+  max_friends_per_day,
+  total_budget_usd
+)
 VALUES 
-  ('tier1', true, 1.50, NULL, NULL, NULL),
-  ('all_countries', true, 0.50, NULL, NULL, NULL)
+  (
+    'tier1',
+    false, 
+    1.50, 
+    ARRAY['US','CA','GB','AU','NZ','IE','DE','FR','NL','BE','AT','CH','SE','NO','DK','FI'],
+    0,
+    NULL, -- unlimited per user
+    NULL, -- unlimited per day
+    NULL  -- unlimited budget
+  ),
+  (
+    'all_countries',
+    false, 
+    0.50, 
+    ARRAY[]::text[], -- empty = all countries eligible
+    0,
+    NULL,
+    NULL,
+    NULL
+  )
 ON CONFLICT (task_type) DO NOTHING;
 
-COMMENT ON TABLE public.task_referral_config IS 'Configuration for task referral rewards - admin managed';
-COMMENT ON COLUMN public.task_referral_config.task_type IS 'tier1 or all_countries';
-COMMENT ON COLUMN public.task_referral_config.reward_usd IS 'Amount paid to referrer when friend completes first task';
-COMMENT ON COLUMN public.task_referral_config.daily_limit IS 'Max number of payments per day (NULL = unlimited)';
+COMMENT ON TABLE public.task_referral_config IS 'Configuration for task referral rewards - admin managed, disabled by default';
+COMMENT ON COLUMN public.task_referral_config.eligible_countries IS 'For tier1: admin-editable country list. For all_countries: empty array = all eligible';
+COMMENT ON COLUMN public.task_referral_config.min_friend_earning_usd IS 'Minimum amount friend must earn to qualify referrer for reward';
+COMMENT ON COLUMN public.task_referral_config.max_friends_per_user IS 'Max successful referrals per referrer (NULL = unlimited)';
+COMMENT ON COLUMN public.task_referral_config.max_friends_per_day IS 'Max successful referrals per referrer per day (NULL = unlimited)';
+COMMENT ON COLUMN public.task_referral_config.total_budget_usd IS 'Total budget across all referrers (NULL = unlimited)';
 
--- RLS: Admins can read/write, service_role can read
+-- RLS: Admins can read/write, authenticated users can read (for displaying task info)
 ALTER TABLE public.task_referral_config ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "task_referral_config admin read" ON public.task_referral_config
+CREATE POLICY "task_referral_config public read" ON public.task_referral_config
   FOR SELECT TO authenticated
-  USING (public.has_role(auth.uid(), 'admin'));
+  USING (true);
 
 CREATE POLICY "task_referral_config admin write" ON public.task_referral_config
   FOR ALL TO authenticated
   USING (public.has_role(auth.uid(), 'admin'))
   WITH CHECK (public.has_role(auth.uid(), 'admin'));
 
-CREATE POLICY "task_referral_config service read" ON public.task_referral_config
-  FOR SELECT TO service_role
-  USING (true);
+CREATE POLICY "task_referral_config service" ON public.task_referral_config
+  FOR ALL TO service_role
+  USING (true)
+  WITH CHECK (true);
 
 -- ============================================================================
 -- 2. SIGNUPS TABLE (tracks when friend signs up via ?tref= link)
@@ -64,9 +90,10 @@ CREATE TABLE IF NOT EXISTS public.task_referral_signups (
   friend_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   task_type text NOT NULL REFERENCES public.task_referral_config(task_type),
   referral_code text NOT NULL, -- The ?tref= code used
+  signup_country text, -- Server-detected, locked at signup
   signup_device_id text,
   signup_ip text,
-  signup_vpn_detected boolean DEFAULT false,
+  signup_vpn_status text NOT NULL DEFAULT 'pending' CHECK (signup_vpn_status IN ('clean', 'detected', 'pending', 'check_failed')),
   signup_vpn_risk_score integer,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'rejected')),
   admin_override boolean DEFAULT false,
@@ -85,22 +112,22 @@ CREATE INDEX IF NOT EXISTS idx_task_referral_signups_referrer
   ON public.task_referral_signups(referrer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_referral_signups_friend 
   ON public.task_referral_signups(friend_id);
-CREATE INDEX IF NOT EXISTS idx_task_referral_signups_status 
-  ON public.task_referral_signups(status) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_task_referral_signups_pending 
+  ON public.task_referral_signups(status, signup_vpn_status) 
+  WHERE status = 'pending';
 
-COMMENT ON TABLE public.task_referral_signups IS 'Records when a friend signs up via ?tref= link';
-COMMENT ON COLUMN public.task_referral_signups.signup_device_id IS 'Device ID at signup time (for duplicate check)';
-COMMENT ON COLUMN public.task_referral_signups.status IS 'pending=awaiting first completion, completed=paid, rejected=ineligible';
+COMMENT ON TABLE public.task_referral_signups IS 'Records when a friend signs up via ?tref= link. VPN status: pay only when clean; pending/failed can be retried.';
+COMMENT ON COLUMN public.task_referral_signups.signup_country IS 'Server-detected country at signup time, locked';
+COMMENT ON COLUMN public.task_referral_signups.signup_vpn_status IS 'clean=pay, detected=reject, pending/check_failed=retry later';
+COMMENT ON COLUMN public.task_referral_signups.status IS 'pending=awaiting first completion, completed=paid, rejected=ineligible (not from limits)';
 
--- RLS: Referrer can read MASKED data only, service_role can read/write all
+-- RLS: Service role only (users get masked data via server function)
 ALTER TABLE public.task_referral_signups ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "task_referral_signups service" ON public.task_referral_signups
   FOR ALL TO service_role
   USING (true)
   WITH CHECK (true);
-
--- Users CANNOT directly read this table - use server function instead
 
 -- ============================================================================
 -- 3. COMPLETIONS TABLE (payment records)
@@ -110,11 +137,11 @@ CREATE TABLE IF NOT EXISTS public.task_referral_completions (
   signup_id uuid NOT NULL REFERENCES public.task_referral_signups(id) ON DELETE CASCADE,
   task_type text NOT NULL,
   completion_type text NOT NULL CHECK (completion_type IN ('offer_task', 'survey_task', 'microtask', 'quest', 'special_task')),
-  completion_reference_id text, -- Link to source record (offer_task_completion.id, quest_session.id, etc)
+  completion_reference_id text, -- Link to source record
   completion_amount_usd numeric(10,2),
   completion_country text,
-  completion_vpn_status text CHECK (completion_vpn_status IN ('clean', 'detected', 'check_failed')),
   reward_paid_usd numeric(10,2) NOT NULL,
+  wallet_transaction_id uuid, -- Link to wallet_transactions for reversal
   created_at timestamptz NOT NULL DEFAULT now(),
   
   -- One payment per signup
@@ -125,9 +152,10 @@ CREATE INDEX IF NOT EXISTS idx_task_referral_completions_signup
   ON public.task_referral_completions(signup_id);
 CREATE INDEX IF NOT EXISTS idx_task_referral_completions_task_type 
   ON public.task_referral_completions(task_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_referral_completions_wallet_tx
+  ON public.task_referral_completions(wallet_transaction_id) WHERE wallet_transaction_id IS NOT NULL;
 
-COMMENT ON TABLE public.task_referral_completions IS 'Records of referral rewards paid';
-COMMENT ON COLUMN public.task_referral_completions.completion_type IS 'What type of task the friend completed';
+COMMENT ON TABLE public.task_referral_completions IS 'Records of referral rewards paid. wallet_transaction_id for reversal support.';
 
 -- RLS: Service role only
 ALTER TABLE public.task_referral_completions ENABLE ROW LEVEL SECURITY;
@@ -143,7 +171,7 @@ CREATE POLICY "task_referral_completions service" ON public.task_referral_comple
 CREATE TABLE IF NOT EXISTS public.task_referral_audit (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   admin_id uuid NOT NULL REFERENCES public.profiles(id),
-  action text NOT NULL CHECK (action IN ('config_update', 'manual_approve', 'manual_reject', 'reversal')),
+  action text NOT NULL CHECK (action IN ('config_update', 'manual_approve', 'manual_reject', 'reversal', 'vpn_retry')),
   task_type text,
   signup_id uuid REFERENCES public.task_referral_signups(id) ON DELETE SET NULL,
   details jsonb,
@@ -169,21 +197,20 @@ CREATE POLICY "task_referral_audit service write" ON public.task_referral_audit
   WITH CHECK (true);
 
 -- ============================================================================
--- 5. OFFER TASK OVERRIDE FLAG (admin can override game/multi-step exclusion)
+-- 5. OFFER TASK OVERRIDE FLAG
 -- ============================================================================
 ALTER TABLE public.offer_tasks 
   ADD COLUMN IF NOT EXISTS counts_for_referral boolean; 
-  -- NULL = auto-detect, true = always count, false = never count
 
 CREATE INDEX IF NOT EXISTS idx_offer_tasks_referral_flag 
   ON public.offer_tasks(counts_for_referral) 
   WHERE counts_for_referral IS NOT NULL;
 
 COMMENT ON COLUMN public.offer_tasks.counts_for_referral IS 
-  'Admin override for task referral eligibility: NULL=auto-detect (exclude games/multi-step), true=always count, false=never count';
+  'Admin override: NULL=auto-detect (exclude games/multi-step), true=always count, false=never count';
 
 -- ============================================================================
--- 6. SPECIAL TASKS OVERRIDE FLAG (admin picks which special tasks count)
+-- 6. SPECIAL TASKS OVERRIDE FLAG
 -- ============================================================================
 ALTER TABLE public.tasks
   ADD COLUMN IF NOT EXISTS counts_for_referral boolean DEFAULT false;
@@ -193,38 +220,33 @@ CREATE INDEX IF NOT EXISTS idx_tasks_referral_flag
   WHERE counts_for_referral = true;
 
 COMMENT ON COLUMN public.tasks.counts_for_referral IS
-  'Whether completing this special task counts for task referral. Only for tasks requiring real earning, never for invite-friend or login tasks.';
+  'Whether completing this special task counts for task referral';
 
 -- ============================================================================
--- 7. PAYMENT FUNCTION (atomic: validate, check limits, call wallet_apply)
+-- 7. PAYMENT FUNCTION
 -- ============================================================================
+-- SET search_path in function definition, not in body
 CREATE OR REPLACE FUNCTION public.pay_task_referral_reward(
   p_signup_id uuid,
-  p_task_type text,
   p_completion_type text,
   p_completion_reference_id text,
   p_completion_amount_usd numeric,
-  p_completion_country text,
-  p_completion_vpn_status text
-) RETURNS jsonb AS $$
+  p_completion_country text
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
 DECLARE
   v_signup public.task_referral_signups;
   v_config public.task_referral_config;
-  v_referrer_id uuid;
-  v_friend_id uuid;
   v_reward_usd numeric;
-  v_eligible boolean := true;
-  v_rejection_reason text := '';
   v_completion_id uuid;
   v_wallet_result jsonb;
-  v_daily_count int;
-  v_weekly_count int;
-  v_monthly_count int;
-  v_existing_completion uuid;
+  v_per_user_count int;
+  v_per_day_count int;
 BEGIN
-  SET search_path = '';
-  
-  -- Fetch and lock the signup record
+  -- 1. Fetch and lock the signup record
   SELECT * INTO v_signup
   FROM public.task_referral_signups
   WHERE id = p_signup_id
@@ -234,27 +256,20 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'message', 'Signup not found');
   END IF;
 
-  -- Check if already paid (look for existing completion)
-  SELECT id INTO v_existing_completion
-  FROM public.task_referral_completions
-  WHERE signup_id = p_signup_id
-  LIMIT 1;
-  
-  IF v_existing_completion IS NOT NULL THEN
+  -- 2. Check if already paid
+  IF EXISTS(SELECT 1 FROM public.task_referral_completions WHERE signup_id = p_signup_id) THEN
     RETURN jsonb_build_object('success', false, 'message', 'Already paid');
   END IF;
 
+  -- 3. Check status (don't pay if explicitly rejected, but allow pending)
   IF v_signup.status = 'rejected' THEN
     RETURN jsonb_build_object('success', false, 'message', 'Signup rejected');
   END IF;
 
-  v_referrer_id := v_signup.referrer_id;
-  v_friend_id := v_signup.friend_id;
-
-  -- Fetch and lock config for limit checks
+  -- 4. Fetch and lock config for limit checks
   SELECT * INTO v_config
   FROM public.task_referral_config
-  WHERE task_type = p_task_type
+  WHERE task_type = v_signup.task_type
   FOR UPDATE;
 
   IF NOT FOUND OR NOT v_config.enabled THEN
@@ -263,88 +278,98 @@ BEGIN
 
   v_reward_usd := v_config.reward_usd;
 
-  -- Check country eligibility for tier1
-  IF p_task_type = 'tier1' THEN
-    IF p_completion_country NOT IN ('US', 'CA', 'GB', 'AU', 'NZ', 'IE', 'DE', 'FR', 'NL', 'BE', 'AT', 'CH', 'SE', 'NO', 'DK', 'FI') THEN
-      v_eligible := false;
-      v_rejection_reason := 'Country not eligible for tier1';
-    END IF;
-  END IF;
-
-  -- Check VPN status
-  IF p_completion_vpn_status = 'detected' THEN
-    v_eligible := false;
-    v_rejection_reason := 'VPN detected at completion';
-  END IF;
-
-  -- Check daily limit
-  IF v_config.daily_limit IS NOT NULL THEN
-    SELECT COUNT(*) INTO v_daily_count
-    FROM public.task_referral_completions
-    WHERE task_type = p_task_type
-      AND created_at >= CURRENT_DATE;
-    
-    IF v_daily_count >= v_config.daily_limit THEN
-      v_eligible := false;
-      v_rejection_reason := 'Daily limit reached';
-    END IF;
-  END IF;
-
-  -- Check weekly limit
-  IF v_config.weekly_limit IS NOT NULL THEN
-    SELECT COUNT(*) INTO v_weekly_count
-    FROM public.task_referral_completions
-    WHERE task_type = p_task_type
-      AND created_at >= date_trunc('week', CURRENT_DATE);
-    
-    IF v_weekly_count >= v_config.weekly_limit THEN
-      v_eligible := false;
-      v_rejection_reason := 'Weekly limit reached';
-    END IF;
-  END IF;
-
-  -- Check monthly limit
-  IF v_config.monthly_limit IS NOT NULL THEN
-    SELECT COUNT(*) INTO v_monthly_count
-    FROM public.task_referral_completions
-    WHERE task_type = p_task_type
-      AND created_at >= date_trunc('month', CURRENT_DATE);
-    
-    IF v_monthly_count >= v_config.monthly_limit THEN
-      v_eligible := false;
-      v_rejection_reason := 'Monthly limit reached';
-    END IF;
-  END IF;
-
-  -- If not eligible, reject the signup
-  IF NOT v_eligible THEN
+  -- ───────────────────────────────────────────────────────────────────
+  -- FRAUD/VPN CHECKS (can permanently reject)
+  -- ───────────────────────────────────────────────────────────────────
+  
+  -- 5. VPN check: Pay only when clean
+  IF v_signup.signup_vpn_status = 'detected' THEN
+    -- Detected VPN = block payment (admin can override via manual approval)
     UPDATE public.task_referral_signups
-    SET status = 'rejected',
-        updated_at = now()
+    SET status = 'rejected', updated_at = now()
     WHERE id = p_signup_id;
-
-    RETURN jsonb_build_object('success', false, 'message', v_rejection_reason);
+    RETURN jsonb_build_object('success', false, 'message', 'VPN detected - blocked');
+  END IF;
+  
+  IF v_signup.signup_vpn_status IN ('pending', 'check_failed') THEN
+    -- VPN check not complete or failed = retry later (don't set any permanent status)
+    RETURN jsonb_build_object('success', false, 'message', 'VPN check incomplete, retry later');
   END IF;
 
-  -- Credit the referrer's wallet using correct signature
-  -- Use signup_id as reference_id for idempotency
+  -- ───────────────────────────────────────────────────────────────────
+  -- ELIGIBILITY CHECKS (non-permanent, can retry)
+  -- ───────────────────────────────────────────────────────────────────
+
+  -- 6. Country eligibility check
+  IF p_completion_country IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'message', 'Country unknown');
+  END IF;
+
+  -- For tier1: check against admin-editable country list
+  IF v_signup.task_type = 'tier1' THEN
+    IF NOT (p_completion_country = ANY(v_config.eligible_countries)) THEN
+      RETURN jsonb_build_object('success', false, 'message', 'Country not eligible for tier1');
+    END IF;
+  END IF;
+  -- For all_countries: empty array = all eligible (no check needed)
+
+  -- 7. Min earning check
+  IF p_completion_amount_usd < v_config.min_friend_earning_usd THEN
+    RETURN jsonb_build_object('success', false, 'message', 'Below minimum earning');
+  END IF;
+
+  -- 8. Per-user limit (non-permanent: can pay more when this count is below limit)
+  IF v_config.max_friends_per_user IS NOT NULL THEN
+    SELECT COUNT(*) INTO v_per_user_count
+    FROM public.task_referral_completions c
+    INNER JOIN public.task_referral_signups s ON c.signup_id = s.id
+    WHERE s.referrer_id = v_signup.referrer_id 
+      AND s.task_type = v_signup.task_type;
+    
+    IF v_per_user_count >= v_config.max_friends_per_user THEN
+      RETURN jsonb_build_object('success', false, 'message', 'User limit reached');
+    END IF;
+  END IF;
+
+  -- 9. Per-day limit (non-permanent: resets daily)
+  IF v_config.max_friends_per_day IS NOT NULL THEN
+    SELECT COUNT(*) INTO v_per_day_count
+    FROM public.task_referral_completions c
+    INNER JOIN public.task_referral_signups s ON c.signup_id = s.id
+    WHERE s.referrer_id = v_signup.referrer_id
+      AND s.task_type = v_signup.task_type
+      AND c.created_at >= CURRENT_DATE;
+    
+    IF v_per_day_count >= v_config.max_friends_per_day THEN
+      RETURN jsonb_build_object('success', false, 'message', 'Daily limit reached');
+    END IF;
+  END IF;
+
+  -- 10. Budget check (non-permanent if admin increases budget)
+  IF v_config.total_budget_usd IS NOT NULL THEN
+    IF v_config.budget_used_usd + v_reward_usd > v_config.total_budget_usd THEN
+      RETURN jsonb_build_object('success', false, 'message', 'Budget exhausted');
+    END IF;
+  END IF;
+
+  -- 11. Credit referrer's wallet (p_reference_id as uuid, not text)
   v_wallet_result := public.wallet_apply(
-    p_user_id := v_referrer_id,
+    p_user_id := v_signup.referrer_id,
     p_amount := v_reward_usd,
     p_source := 'task_referral',
     p_kind := 'earned',
-    p_description := 'Task Referral: ' || p_task_type,
-    p_reference_id := p_signup_id::text,
+    p_description := 'Task Referral: ' || v_signup.task_type,
+    p_reference_id := p_signup_id,
     p_lifetime_earned_delta := NULL,
     p_allow_negative := false
   );
 
-  -- Check if this was a duplicate (already processed)
+  -- 12. Check duplicate flag
   IF (v_wallet_result->>'duplicate')::boolean = true THEN
     RETURN jsonb_build_object('success', false, 'message', 'Already processed (duplicate)');
   END IF;
 
-  -- Create completion record
+  -- 13. Create completion record
   INSERT INTO public.task_referral_completions (
     signup_id,
     task_type,
@@ -352,33 +377,37 @@ BEGIN
     completion_reference_id,
     completion_amount_usd,
     completion_country,
-    completion_vpn_status,
-    reward_paid_usd
+    reward_paid_usd,
+    wallet_transaction_id
   ) VALUES (
     p_signup_id,
-    p_task_type,
+    v_signup.task_type,
     p_completion_type,
     p_completion_reference_id,
     p_completion_amount_usd,
     p_completion_country,
-    p_completion_vpn_status,
-    v_reward_usd
+    v_reward_usd,
+    (v_wallet_result->>'transaction_id')::uuid
   ) RETURNING id INTO v_completion_id;
 
-  -- Update signup status
+  -- 14. Update signup status and budget
   UPDATE public.task_referral_signups
-  SET status = 'completed',
-      updated_at = now()
+  SET status = 'completed', updated_at = now()
   WHERE id = p_signup_id;
+
+  UPDATE public.task_referral_config
+  SET budget_used_usd = budget_used_usd + v_reward_usd
+  WHERE task_type = v_signup.task_type;
 
   RETURN jsonb_build_object(
     'success', true,
     'message', 'Reward paid successfully',
     'reward_paid', v_reward_usd,
-    'completion_id', v_completion_id
+    'completion_id', v_completion_id,
+    'transaction_id', (v_wallet_result->>'transaction_id')::uuid
   );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
 
 -- Revoke execute from public roles, grant only to service_role
 REVOKE EXECUTE ON FUNCTION public.pay_task_referral_reward FROM PUBLIC;
@@ -386,4 +415,4 @@ REVOKE EXECUTE ON FUNCTION public.pay_task_referral_reward FROM anon;
 REVOKE EXECUTE ON FUNCTION public.pay_task_referral_reward FROM authenticated;
 GRANT EXECUTE ON FUNCTION public.pay_task_referral_reward TO service_role;
 
-COMMENT ON FUNCTION public.pay_task_referral_reward IS 'Atomic payment function for task referrals. Validates eligibility, enforces limits, calls wallet_apply with signup_id as reference_id. Returns duplicate flag if already processed. Only callable by service_role.';
+COMMENT ON FUNCTION public.pay_task_referral_reward IS 'Phase 1: Atomic payment for task referrals. VPN: pay only when clean. Limits are non-permanent (can retry). p_reference_id is uuid. Only callable by service_role.';
