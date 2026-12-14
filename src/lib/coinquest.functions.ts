@@ -13,7 +13,6 @@ export const ensureProfile = createServerFn({ method: "POST" })
         referralCode: z.string().trim().max(20).optional(),
         taskReferralCode: z.string().trim().max(50).optional(),
         deviceId: z.string().trim().max(64).optional(),
-        ipAddress: z.string().trim().max(45).optional(),
       })
       .parse(input ?? {}),
   )
@@ -22,6 +21,7 @@ export const ensureProfile = createServerFn({ method: "POST" })
     return ensureProfileImpl({
       userId: context.userId,
       email: (context.claims["email"] as string | undefined) ?? null,
+      request: context.request, // Pass request for IP extraction
       ...data,
     });
   }));

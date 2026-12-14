@@ -50,7 +50,7 @@ export async function ensureProfileImpl(input: {
   referralCode?: string | undefined;
   taskReferralCode?: string | undefined;
   deviceId?: string | undefined;
-  ipAddress?: string | undefined;
+  request?: any; // For getting IP address server-side
 }) {
   const existing = await supabaseAdmin
     .from("profiles")
@@ -162,7 +162,7 @@ export async function ensureProfileImpl(input: {
       userId: input.userId,
       taskReferralCode: input.taskReferralCode,
       deviceId: input.deviceId,
-      ipAddress: input.ipAddress,
+      request: input.request,
     });
   }
 
@@ -388,8 +388,10 @@ export async function creditWallet(
     }
   }
 
-  // Process task referral completion if this is a qualifying earning
-  if (!result.duplicate && ["quest", "task", "offer", "survey", "microtask"].includes(source)) {
+  // Process task referral completion ONLY for real Task section completions
+  // NOT for offer feed (SDK offerwall) completions
+  // source="offer" is for offer feed, source="offer_task" is for Task section offer tasks
+  if (!result.duplicate && ["quest", "survey_task", "microtask", "offer_task", "special_task"].includes(source)) {
     try {
       // Get user's country for eligibility check
       const { data: profile } = await supabaseAdmin
@@ -401,14 +403,14 @@ export async function creditWallet(
       let completionType: "offer_task" | "survey_task" | "microtask" | "quest" | "special_task";
       if (source === "quest") {
         completionType = "quest";
-      } else if (source === "task") {
-        completionType = "special_task";
-      } else if (source === "survey") {
+      } else if (source === "survey_task") {
         completionType = "survey_task";
       } else if (source === "microtask") {
         completionType = "microtask";
-      } else {
+      } else if (source === "offer_task") {
         completionType = "offer_task";
+      } else {
+        completionType = "special_task";
       }
 
       await processTaskReferralCompletion({
@@ -2943,6 +2945,33 @@ export async function exportPayoutsCsvImpl(ctx: RequestContext, data: {
 // ───────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Extract IP address from request (server-side only)
+ */
+function getIpFromRequest(request?: any): string | null {
+  if (!request) return null;
+  
+  // Try various headers in order of preference
+  const headers = [
+    'cf-connecting-ip', // Cloudflare
+    'x-real-ip', // Nginx
+    'x-forwarded-for', // Standard proxy header
+    'x-client-ip', // Some proxies
+  ];
+  
+  for (const header of headers) {
+    const value = request.headers?.get?.(header) ?? request.headers?.[header];
+    if (value) {
+      // x-forwarded-for can be a comma-separated list; take the first
+      const ip = String(value).split(',')[0].trim();
+      if (ip) return ip;
+    }
+  }
+  
+  // Fallback to request IP if available
+  return request.ip ?? request.socket?.remoteAddress ?? null;
+}
+
+/**
  * Process a task referral signup when a user signs up with ?tref=CODE
  * Called from ensureProfileImpl after profile creation
  */
@@ -2950,9 +2979,12 @@ export async function processTaskReferralSignup(input: {
   userId: string;
   taskReferralCode: string;
   deviceId?: string | undefined;
-  ipAddress?: string | undefined;
+  request?: any; // For extracting IP server-side
 }): Promise<void> {
-  const { userId, taskReferralCode, deviceId, ipAddress } = input;
+  const { userId, taskReferralCode, deviceId, request } = input;
+  
+  // Get IP address server-side
+  const ipAddress = getIpFromRequest(request);
 
   // Determine task type from code format (tier1 or all_countries)
   const code = taskReferralCode.trim().toUpperCase();
@@ -2968,22 +3000,7 @@ export async function processTaskReferralSignup(input: {
     return;
   }
 
-  // Get the config to find the referrer
-  const { data: config } = await supabaseAdmin
-    .from("task_referral_config")
-    .select("*")
-    .eq("task_type", taskType)
-    .single();
-
-  if (!config || !config.enabled) {
-    console.warn(`[task-referral] Task type ${taskType} is not enabled`);
-    return;
-  }
-
-  // For now, the referrer is encoded in the code itself or we need a lookup table
-  // Since the spec doesn't specify how to identify the referrer from the code,
-  // we'll create a simple format: T1-{USER_ID} or AC-{USER_ID}
-  // Extract referrer ID from code
+  // Extract referrer ID from code format: T1-{USER_ID} or AC-{USER_ID}
   const parts = code.split("-");
   if (parts.length < 2) {
     console.warn(`[task-referral] Cannot extract referrer from code: ${code}`);
@@ -3038,7 +3055,7 @@ export async function processTaskReferralSignup(input: {
     try {
       const response = await fetch(
         `https://proxycheck.io/v2/${ipAddress}?key=${process.env.PROXYCHECK_API_KEY}&vpn=1&asn=1`,
-        { method: "GET", timeout: 5000 } as RequestInit,
+        { method: "GET" }
       );
       
       if (response.ok) {
@@ -3080,7 +3097,7 @@ export async function processTaskReferralSignup(input: {
 
 /**
  * Process a task referral completion when a friend completes a qualifying task
- * Called from various completion handlers (offer tasks, surveys, microtasks, quests, special tasks)
+ * Called from creditWallet on qualifying completions
  */
 export async function processTaskReferralCompletion(input: {
   userId: string;
@@ -3088,9 +3105,8 @@ export async function processTaskReferralCompletion(input: {
   completionReferenceId?: string | null;
   completionAmountUsd: number;
   userCountry?: string | null;
-  ipAddress?: string | undefined;
 }): Promise<void> {
-  const { userId, completionType, completionReferenceId, completionAmountUsd, userCountry, ipAddress } = input;
+  const { userId, completionType, completionReferenceId, completionAmountUsd, userCountry } = input;
 
   // Find pending task referral signups for this user
   const { data: signups } = await supabaseAdmin
@@ -3104,30 +3120,9 @@ export async function processTaskReferralCompletion(input: {
     return;
   }
 
-  // Perform VPN check at completion (may block payment)
-  let vpnDetected = false;
-  let vpnRiskScore: number | null = null;
-  
-  if (ipAddress && process.env.PROXYCHECK_API_KEY) {
-    try {
-      const response = await fetch(
-        `https://proxycheck.io/v2/${ipAddress}?key=${process.env.PROXYCHECK_API_KEY}&vpn=1&asn=1`,
-        { method: "GET", timeout: 5000 } as RequestInit,
-      );
-      
-      if (response.ok) {
-        const result = await response.json();
-        const ipData = result[ipAddress];
-        if (ipData) {
-          vpnDetected = ipData.proxy === "yes";
-          vpnRiskScore = ipData.risk || null;
-        }
-      }
-    } catch (error) {
-      console.error("[task-referral] VPN check failed:", error);
-      // Continue anyway
-    }
-  }
+  // VPN status at completion: we rely on the signup VPN check
+  // since we can't easily get IP address at this point without request object
+  const completionVpnStatus = "clean"; // Will be overridden by DB function if signup VPN was detected
 
   // Process each eligible signup
   for (const signup of signups) {
@@ -3151,7 +3146,7 @@ export async function processTaskReferralCompletion(input: {
       p_completion_reference_id: completionReferenceId || null,
       p_completion_amount_usd: completionAmountUsd,
       p_completion_country: userCountry || null,
-      p_completion_vpn_status: vpnDetected ? "detected" : "clean",
+      p_completion_vpn_status: signup.signup_vpn_detected ? "detected" : completionVpnStatus,
     });
 
     if (error) {
@@ -3245,7 +3240,8 @@ export async function getTaskReferralStatsImpl(userId: string): Promise<{
 }
 
 /**
- * Get list of friends who signed up via task referral
+ * Get list of friends who signed up via task referral (MASKED DATA ONLY)
+ * Returns only public information - no IPs, device IDs, or VPN details
  */
 export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<{
   id: string;
@@ -3256,6 +3252,7 @@ export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<
   rewardPaid?: number;
   completedAt?: string | null;
 }>> {
+  // Fetch signups without sensitive fields
   const { data: signups } = await supabaseAdmin
     .from("task_referral_signups")
     .select(`
@@ -3263,23 +3260,36 @@ export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<
       task_type,
       status,
       created_at,
-      friend:profiles!task_referral_signups_friend_id_fkey(name),
-      completion:task_referral_completions(reward_paid_usd, created_at)
+      friend:profiles!task_referral_signups_friend_id_fkey(name)
     `)
     .eq("referrer_id", userId)
     .order("created_at", { ascending: false });
 
   if (!signups) return [];
 
-  return signups.map((signup: any) => ({
-    id: signup.id,
-    taskType: signup.task_type,
-    friendName: signup.friend?.name || "Friend",
-    signupAt: signup.created_at,
-    status: signup.status,
-    rewardPaid: signup.completion?.[0]?.reward_paid_usd,
-    completedAt: signup.completion?.[0]?.created_at || null,
-  }));
+  // Fetch completion data separately
+  const signupIds = signups.map((s: any) => s.id);
+  const { data: completions } = await supabaseAdmin
+    .from("task_referral_completions")
+    .select("signup_id, reward_paid_usd, created_at")
+    .in("signup_id", signupIds);
+
+  const completionMap = new Map(
+    (completions || []).map((c: any) => [c.signup_id, c])
+  );
+
+  return signups.map((signup: any) => {
+    const completion = completionMap.get(signup.id);
+    return {
+      id: signup.id,
+      taskType: signup.task_type,
+      friendName: signup.friend?.name || "Friend",
+      signupAt: signup.created_at,
+      status: signup.status,
+      rewardPaid: completion?.reward_paid_usd,
+      completedAt: completion?.created_at || null,
+    };
+  });
 }
 
 // ───────────────────────────────────────────────────────────────────────────────

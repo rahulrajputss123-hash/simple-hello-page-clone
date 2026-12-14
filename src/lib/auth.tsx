@@ -70,22 +70,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? (safeStorage.getItem("coinquest.tref") ?? undefined)
           : undefined;
       
-      // Get IP address for VPN check (best effort)
-      let ipAddress: string | undefined;
-      try {
-        const response = await fetch("https://api.ipify.org?format=json");
-        const ipData = await response.json();
-        ipAddress = ipData.ip;
-      } catch {
-        // Ignore errors, IP is optional
-      }
-      
       return (await ensureProfile({
         data: { 
           deviceId: getDeviceId(), 
           ...(referralCode ? { referralCode } : {}),
           ...(taskReferralCode ? { taskReferralCode } : {}),
-          ...(ipAddress ? { ipAddress } : {}),
         },
       })) as Profile;
     },
