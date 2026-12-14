@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Star,
   FileText,
+  Users,
 } from "lucide-react";
 import {
   memo,
@@ -27,6 +28,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
+import { TaskReferralCard } from "@/components/TaskReferralCard";
 
 import { AppBottomSheet } from "@/components/AppBottomSheet";
 import { AppShell } from "@/components/AppShell";
@@ -822,6 +824,33 @@ function MicrotasksPage() {
           )}
         </>
       )}
+
+      {/* Task Referral Section */}
+      <div className="mt-5">
+        <SectionHeading
+          variant="ribbon"
+          icon={Users}
+          iconSrc="/icons/icon-referrals.webp"
+          title="Task Referrals"
+          subtitle="Invite friends and earn when they complete their first task"
+        />
+      </div>
+      <div className="mt-3 space-y-3">
+        <TaskReferralCard
+          taskType="tier1"
+          reward={1.5}
+          title="Tier 1 Referral"
+          description="US, CA, GB, AU, NZ, IE, DE, FR, NL, BE, AT, CH, SE, NO, DK, FI"
+          flag="🌟"
+        />
+        <TaskReferralCard
+          taskType="all_countries"
+          reward={0.5}
+          title="All Countries Referral"
+          description="Invite friends from any country worldwide"
+          flag="🌍"
+        />
+      </div>
 
       {/* Offer Tasks Section - Classic Mode Only */}
       {offerTasks.data && offerTasks.data.filter((t: any) => !t.display_mode || t.display_mode === "classic").length > 0 && (

@@ -19,6 +19,7 @@ import { Route as PreviewReferRouteImport } from './routes/preview-refer'
 import { Route as PreviewReferralRulesRouteImport } from './routes/preview-referral-rules'
 import { Route as PreviewSectionHeadingRouteImport } from './routes/preview-section-heading'
 import { Route as PreviewSplashRouteImport } from './routes/preview-splash'
+import { Route as PtcRouteImport } from './routes/ptc'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
 import { Route as AuthenticatedFeaturedRouteImport } from './routes/_authenticated/featured'
 import { Route as AuthenticatedHomeRouteImport } from './routes/_authenticated/home'
@@ -51,6 +52,7 @@ import { Route as AuthenticatedAdvertiserTransactionsRouteImport } from './route
 import { Route as AuthenticatedMicrotaskProofIdRouteImport } from './routes/_authenticated/microtask-proof.$id'
 import { Route as AuthenticatedMicrotaskIdRouteImport } from './routes/_authenticated/microtask.$id'
 import { Route as AuthenticatedOfferOfferIdRouteImport } from './routes/_authenticated/offer.$offerId'
+import { Route as AuthenticatedTaskReferralTaskTypeRouteImport } from './routes/_authenticated/task-referral/$taskType'
 import { Route as ApiAnalyticsTrackRouteImport } from './routes/api/analytics/track'
 import { Route as ApiCronCleanupEventsRouteImport } from './routes/api/cron/cleanup-events'
 import { Route as ApiCronRefreshOfferFeedRouteImport } from './routes/api/cron/refresh-offer-feed'
@@ -60,6 +62,8 @@ import { Route as AuthenticatedAdvertiserEditIdRouteImport } from './routes/_aut
 import { Route as AuthenticatedAdvertiserResultsIdRouteImport } from './routes/_authenticated/advertiser/results.$id'
 import { Route as AuthenticatedGoQuestKeyStepRouteImport } from './routes/_authenticated/go.$questKey.$step'
 import { Route as AuthenticatedGoLockerReturnRouteImport } from './routes/_authenticated/go.locker.return'
+import { Route as AuthenticatedTaskDetailOfferIdRouteImport } from './routes/_authenticated/task-detail.offer.$id'
+import { Route as AuthenticatedTaskDetailSurveyIdRouteImport } from './routes/_authenticated/task-detail.survey.$id'
 import { Route as AuthenticatedTimedPtcQuestKeyStepRouteImport } from './routes/_authenticated/timed-ptc.$questKey.$step'
 import { Route as ApiPublicFeedPostbackAdbluemediaRouteImport } from './routes/api/public/feed-postback.adbluemedia'
 import { Route as ApiPublicFeedPostbackGemiadRouteImport } from './routes/api/public/feed-postback.gemiad'
@@ -115,6 +119,11 @@ const PreviewSectionHeadingRoute = PreviewSectionHeadingRouteImport.update({
 const PreviewSplashRoute = PreviewSplashRouteImport.update({
   id: '/preview-splash',
   path: '/preview-splash',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PtcRoute = PtcRouteImport.update({
+  id: '/ptc',
+  path: '/ptc',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
@@ -291,6 +300,12 @@ const AuthenticatedOfferOfferIdRoute =
     path: '/offer/$offerId',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedTaskReferralTaskTypeRoute =
+  AuthenticatedTaskReferralTaskTypeRouteImport.update({
+    id: '/task-referral/$taskType',
+    path: '/task-referral/$taskType',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const ApiAnalyticsTrackRoute = ApiAnalyticsTrackRouteImport.update({
   id: '/api/analytics/track',
   path: '/api/analytics/track',
@@ -340,6 +355,18 @@ const AuthenticatedGoLockerReturnRoute =
   AuthenticatedGoLockerReturnRouteImport.update({
     id: '/go/locker/return',
     path: '/go/locker/return',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedTaskDetailOfferIdRoute =
+  AuthenticatedTaskDetailOfferIdRouteImport.update({
+    id: '/task-detail/offer/$id',
+    path: '/task-detail/offer/$id',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedTaskDetailSurveyIdRoute =
+  AuthenticatedTaskDetailSurveyIdRouteImport.update({
+    id: '/task-detail/survey/$id',
+    path: '/task-detail/survey/$id',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedTimedPtcQuestKeyStepRoute =
@@ -394,6 +421,7 @@ export interface FileRoutesByFullPath {
   '/preview-referral-rules': typeof PreviewReferralRulesRoute
   '/preview-section-heading': typeof PreviewSectionHeadingRoute
   '/preview-splash': typeof PreviewSplashRoute
+  '/ptc': typeof PtcRoute
   '/admin': typeof AuthenticatedAdminRouteWithChildren
   '/featured': typeof AuthenticatedFeaturedRoute
   '/home': typeof AuthenticatedHomeRoute
@@ -426,6 +454,7 @@ export interface FileRoutesByFullPath {
   '/microtask-proof/$id': typeof AuthenticatedMicrotaskProofIdRoute
   '/microtask/$id': typeof AuthenticatedMicrotaskIdRoute
   '/offer/$offerId': typeof AuthenticatedOfferOfferIdRoute
+  '/task-referral/$taskType': typeof AuthenticatedTaskReferralTaskTypeRoute
   '/api/analytics/track': typeof ApiAnalyticsTrackRoute
   '/api/cron/cleanup-events': typeof ApiCronCleanupEventsRoute
   '/api/cron/refresh-offer-feed': typeof ApiCronRefreshOfferFeedRoute
@@ -435,6 +464,8 @@ export interface FileRoutesByFullPath {
   '/advertiser/results/$id': typeof AuthenticatedAdvertiserResultsIdRoute
   '/go/$questKey/$step': typeof AuthenticatedGoQuestKeyStepRoute
   '/go/locker/return': typeof AuthenticatedGoLockerReturnRoute
+  '/task-detail/offer/$id': typeof AuthenticatedTaskDetailOfferIdRoute
+  '/task-detail/survey/$id': typeof AuthenticatedTaskDetailSurveyIdRoute
   '/timed-ptc/$questKey/$step': typeof AuthenticatedTimedPtcQuestKeyStepRoute
   '/api/public/feed-postback/adbluemedia': typeof ApiPublicFeedPostbackAdbluemediaRoute
   '/api/public/feed-postback/gemiad': typeof ApiPublicFeedPostbackGemiadRoute
@@ -453,6 +484,7 @@ export interface FileRoutesByTo {
   '/preview-referral-rules': typeof PreviewReferralRulesRoute
   '/preview-section-heading': typeof PreviewSectionHeadingRoute
   '/preview-splash': typeof PreviewSplashRoute
+  '/ptc': typeof PtcRoute
   '/admin': typeof AuthenticatedAdminRouteWithChildren
   '/featured': typeof AuthenticatedFeaturedRoute
   '/home': typeof AuthenticatedHomeRoute
@@ -485,6 +517,7 @@ export interface FileRoutesByTo {
   '/microtask-proof/$id': typeof AuthenticatedMicrotaskProofIdRoute
   '/microtask/$id': typeof AuthenticatedMicrotaskIdRoute
   '/offer/$offerId': typeof AuthenticatedOfferOfferIdRoute
+  '/task-referral/$taskType': typeof AuthenticatedTaskReferralTaskTypeRoute
   '/api/analytics/track': typeof ApiAnalyticsTrackRoute
   '/api/cron/cleanup-events': typeof ApiCronCleanupEventsRoute
   '/api/cron/refresh-offer-feed': typeof ApiCronRefreshOfferFeedRoute
@@ -494,6 +527,8 @@ export interface FileRoutesByTo {
   '/advertiser/results/$id': typeof AuthenticatedAdvertiserResultsIdRoute
   '/go/$questKey/$step': typeof AuthenticatedGoQuestKeyStepRoute
   '/go/locker/return': typeof AuthenticatedGoLockerReturnRoute
+  '/task-detail/offer/$id': typeof AuthenticatedTaskDetailOfferIdRoute
+  '/task-detail/survey/$id': typeof AuthenticatedTaskDetailSurveyIdRoute
   '/timed-ptc/$questKey/$step': typeof AuthenticatedTimedPtcQuestKeyStepRoute
   '/api/public/feed-postback/adbluemedia': typeof ApiPublicFeedPostbackAdbluemediaRoute
   '/api/public/feed-postback/gemiad': typeof ApiPublicFeedPostbackGemiadRoute
@@ -514,6 +549,7 @@ export interface FileRoutesById {
   '/preview-referral-rules': typeof PreviewReferralRulesRoute
   '/preview-section-heading': typeof PreviewSectionHeadingRoute
   '/preview-splash': typeof PreviewSplashRoute
+  '/ptc': typeof PtcRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRouteWithChildren
   '/_authenticated/featured': typeof AuthenticatedFeaturedRoute
   '/_authenticated/home': typeof AuthenticatedHomeRoute
@@ -546,6 +582,7 @@ export interface FileRoutesById {
   '/_authenticated/microtask-proof/$id': typeof AuthenticatedMicrotaskProofIdRoute
   '/_authenticated/microtask/$id': typeof AuthenticatedMicrotaskIdRoute
   '/_authenticated/offer/$offerId': typeof AuthenticatedOfferOfferIdRoute
+  '/_authenticated/task-referral/$taskType': typeof AuthenticatedTaskReferralTaskTypeRoute
   '/api/analytics/track': typeof ApiAnalyticsTrackRoute
   '/api/cron/cleanup-events': typeof ApiCronCleanupEventsRoute
   '/api/cron/refresh-offer-feed': typeof ApiCronRefreshOfferFeedRoute
@@ -555,6 +592,8 @@ export interface FileRoutesById {
   '/_authenticated/advertiser/results/$id': typeof AuthenticatedAdvertiserResultsIdRoute
   '/_authenticated/go/$questKey/$step': typeof AuthenticatedGoQuestKeyStepRoute
   '/_authenticated/go/locker/return': typeof AuthenticatedGoLockerReturnRoute
+  '/_authenticated/task-detail/offer/$id': typeof AuthenticatedTaskDetailOfferIdRoute
+  '/_authenticated/task-detail/survey/$id': typeof AuthenticatedTaskDetailSurveyIdRoute
   '/_authenticated/timed-ptc/$questKey/$step': typeof AuthenticatedTimedPtcQuestKeyStepRoute
   '/api/public/feed-postback/adbluemedia': typeof ApiPublicFeedPostbackAdbluemediaRoute
   '/api/public/feed-postback/gemiad': typeof ApiPublicFeedPostbackGemiadRoute
@@ -575,6 +614,7 @@ export interface FileRouteTypes {
     | '/preview-referral-rules'
     | '/preview-section-heading'
     | '/preview-splash'
+    | '/ptc'
     | '/admin'
     | '/featured'
     | '/home'
@@ -607,6 +647,7 @@ export interface FileRouteTypes {
     | '/microtask-proof/$id'
     | '/microtask/$id'
     | '/offer/$offerId'
+    | '/task-referral/$taskType'
     | '/api/analytics/track'
     | '/api/cron/cleanup-events'
     | '/api/cron/refresh-offer-feed'
@@ -616,6 +657,8 @@ export interface FileRouteTypes {
     | '/advertiser/results/$id'
     | '/go/$questKey/$step'
     | '/go/locker/return'
+    | '/task-detail/offer/$id'
+    | '/task-detail/survey/$id'
     | '/timed-ptc/$questKey/$step'
     | '/api/public/feed-postback/adbluemedia'
     | '/api/public/feed-postback/gemiad'
@@ -634,6 +677,7 @@ export interface FileRouteTypes {
     | '/preview-referral-rules'
     | '/preview-section-heading'
     | '/preview-splash'
+    | '/ptc'
     | '/admin'
     | '/featured'
     | '/home'
@@ -666,6 +710,7 @@ export interface FileRouteTypes {
     | '/microtask-proof/$id'
     | '/microtask/$id'
     | '/offer/$offerId'
+    | '/task-referral/$taskType'
     | '/api/analytics/track'
     | '/api/cron/cleanup-events'
     | '/api/cron/refresh-offer-feed'
@@ -675,6 +720,8 @@ export interface FileRouteTypes {
     | '/advertiser/results/$id'
     | '/go/$questKey/$step'
     | '/go/locker/return'
+    | '/task-detail/offer/$id'
+    | '/task-detail/survey/$id'
     | '/timed-ptc/$questKey/$step'
     | '/api/public/feed-postback/adbluemedia'
     | '/api/public/feed-postback/gemiad'
@@ -694,6 +741,7 @@ export interface FileRouteTypes {
     | '/preview-referral-rules'
     | '/preview-section-heading'
     | '/preview-splash'
+    | '/ptc'
     | '/_authenticated/admin'
     | '/_authenticated/featured'
     | '/_authenticated/home'
@@ -726,6 +774,7 @@ export interface FileRouteTypes {
     | '/_authenticated/microtask-proof/$id'
     | '/_authenticated/microtask/$id'
     | '/_authenticated/offer/$offerId'
+    | '/_authenticated/task-referral/$taskType'
     | '/api/analytics/track'
     | '/api/cron/cleanup-events'
     | '/api/cron/refresh-offer-feed'
@@ -735,6 +784,8 @@ export interface FileRouteTypes {
     | '/_authenticated/advertiser/results/$id'
     | '/_authenticated/go/$questKey/$step'
     | '/_authenticated/go/locker/return'
+    | '/_authenticated/task-detail/offer/$id'
+    | '/_authenticated/task-detail/survey/$id'
     | '/_authenticated/timed-ptc/$questKey/$step'
     | '/api/public/feed-postback/adbluemedia'
     | '/api/public/feed-postback/gemiad'
@@ -755,6 +806,7 @@ export interface RootRouteChildren {
   PreviewReferralRulesRoute: typeof PreviewReferralRulesRoute
   PreviewSectionHeadingRoute: typeof PreviewSectionHeadingRoute
   PreviewSplashRoute: typeof PreviewSplashRoute
+  PtcRoute: typeof PtcRoute
   AuthConfirmedRoute: typeof AuthConfirmedRoute
   LegalPrivacyRoute: typeof LegalPrivacyRoute
   LegalReferralTermsRoute: typeof LegalReferralTermsRoute
@@ -843,6 +895,13 @@ declare module '@tanstack/react-router' {
       path: '/preview-splash'
       fullPath: '/preview-splash'
       preLoaderRoute: typeof PreviewSplashRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ptc': {
+      id: '/ptc'
+      path: '/ptc'
+      fullPath: '/ptc'
+      preLoaderRoute: typeof PtcRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/admin': {
@@ -1069,6 +1128,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOfferOfferIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/task-referral/$taskType': {
+      id: '/_authenticated/task-referral/$taskType'
+      path: '/task-referral/$taskType'
+      fullPath: '/task-referral/$taskType'
+      preLoaderRoute: typeof AuthenticatedTaskReferralTaskTypeRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/api/analytics/track': {
       id: '/api/analytics/track'
       path: '/api/analytics/track'
@@ -1130,6 +1196,20 @@ declare module '@tanstack/react-router' {
       path: '/go/locker/return'
       fullPath: '/go/locker/return'
       preLoaderRoute: typeof AuthenticatedGoLockerReturnRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/task-detail/offer/$id': {
+      id: '/_authenticated/task-detail/offer/$id'
+      path: '/task-detail/offer/$id'
+      fullPath: '/task-detail/offer/$id'
+      preLoaderRoute: typeof AuthenticatedTaskDetailOfferIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/task-detail/survey/$id': {
+      id: '/_authenticated/task-detail/survey/$id'
+      path: '/task-detail/survey/$id'
+      fullPath: '/task-detail/survey/$id'
+      preLoaderRoute: typeof AuthenticatedTaskDetailSurveyIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/timed-ptc/$questKey/$step': {
@@ -1222,10 +1302,13 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedMicrotaskProofIdRoute: typeof AuthenticatedMicrotaskProofIdRoute
   AuthenticatedMicrotaskIdRoute: typeof AuthenticatedMicrotaskIdRoute
   AuthenticatedOfferOfferIdRoute: typeof AuthenticatedOfferOfferIdRoute
+  AuthenticatedTaskReferralTaskTypeRoute: typeof AuthenticatedTaskReferralTaskTypeRoute
   AuthenticatedAdvertiserEditIdRoute: typeof AuthenticatedAdvertiserEditIdRoute
   AuthenticatedAdvertiserResultsIdRoute: typeof AuthenticatedAdvertiserResultsIdRoute
   AuthenticatedGoQuestKeyStepRoute: typeof AuthenticatedGoQuestKeyStepRoute
   AuthenticatedGoLockerReturnRoute: typeof AuthenticatedGoLockerReturnRoute
+  AuthenticatedTaskDetailOfferIdRoute: typeof AuthenticatedTaskDetailOfferIdRoute
+  AuthenticatedTaskDetailSurveyIdRoute: typeof AuthenticatedTaskDetailSurveyIdRoute
   AuthenticatedTimedPtcQuestKeyStepRoute: typeof AuthenticatedTimedPtcQuestKeyStepRoute
 }
 
@@ -1257,10 +1340,14 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedMicrotaskProofIdRoute: AuthenticatedMicrotaskProofIdRoute,
   AuthenticatedMicrotaskIdRoute: AuthenticatedMicrotaskIdRoute,
   AuthenticatedOfferOfferIdRoute: AuthenticatedOfferOfferIdRoute,
+  AuthenticatedTaskReferralTaskTypeRoute:
+    AuthenticatedTaskReferralTaskTypeRoute,
   AuthenticatedAdvertiserEditIdRoute: AuthenticatedAdvertiserEditIdRoute,
   AuthenticatedAdvertiserResultsIdRoute: AuthenticatedAdvertiserResultsIdRoute,
   AuthenticatedGoQuestKeyStepRoute: AuthenticatedGoQuestKeyStepRoute,
   AuthenticatedGoLockerReturnRoute: AuthenticatedGoLockerReturnRoute,
+  AuthenticatedTaskDetailOfferIdRoute: AuthenticatedTaskDetailOfferIdRoute,
+  AuthenticatedTaskDetailSurveyIdRoute: AuthenticatedTaskDetailSurveyIdRoute,
   AuthenticatedTimedPtcQuestKeyStepRoute:
     AuthenticatedTimedPtcQuestKeyStepRoute,
 }
@@ -1279,6 +1366,7 @@ const rootRouteChildren: RootRouteChildren = {
   PreviewReferralRulesRoute: PreviewReferralRulesRoute,
   PreviewSectionHeadingRoute: PreviewSectionHeadingRoute,
   PreviewSplashRoute: PreviewSplashRoute,
+  PtcRoute: PtcRoute,
   AuthConfirmedRoute: AuthConfirmedRoute,
   LegalPrivacyRoute: LegalPrivacyRoute,
   LegalReferralTermsRoute: LegalReferralTermsRoute,

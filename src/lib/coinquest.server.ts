@@ -48,7 +48,9 @@ export async function ensureProfileImpl(input: {
   name?: string | undefined;
   phone?: string | undefined;
   referralCode?: string | undefined;
+  taskReferralCode?: string | undefined;
   deviceId?: string | undefined;
+  ipAddress?: string | undefined;
 }) {
   const existing = await supabaseAdmin
     .from("profiles")
@@ -153,6 +155,16 @@ export async function ensureProfileImpl(input: {
     "Complete your first starter quest to earn your first $1.00.",
     "welcome",
   );
+
+  // Process task referral signup if present
+  if (input.taskReferralCode) {
+    await processTaskReferralSignup({
+      userId: input.userId,
+      taskReferralCode: input.taskReferralCode,
+      deviceId: input.deviceId,
+      ipAddress: input.ipAddress,
+    });
+  }
 
   return inserted.data;
 }
@@ -375,6 +387,43 @@ export async function creditWallet(
       console.error("[referral] earning milestone failed", { userId, error });
     }
   }
+
+  // Process task referral completion if this is a qualifying earning
+  if (!result.duplicate && ["quest", "task", "offer", "survey", "microtask"].includes(source)) {
+    try {
+      // Get user's country for eligibility check
+      const { data: profile } = await supabaseAdmin
+        .from("profiles")
+        .select("country")
+        .eq("id", userId)
+        .maybeSingle();
+
+      let completionType: "offer_task" | "survey_task" | "microtask" | "quest" | "special_task";
+      if (source === "quest") {
+        completionType = "quest";
+      } else if (source === "task") {
+        completionType = "special_task";
+      } else if (source === "survey") {
+        completionType = "survey_task";
+      } else if (source === "microtask") {
+        completionType = "microtask";
+      } else {
+        completionType = "offer_task";
+      }
+
+      await processTaskReferralCompletion({
+        userId,
+        completionType,
+        completionReferenceId: referenceId,
+        completionAmountUsd: amount,
+        userCountry: profile?.country || null,
+      });
+    } catch (error) {
+      // Task referral automation must never fail the credit
+      console.error("[task-referral] completion processing failed", { userId, source, error });
+    }
+  }
+
   return result;
 }
 
@@ -2887,4 +2936,519 @@ export async function exportPayoutsCsvImpl(ctx: RequestContext, data: {
     created_at: string;
     updated_at: string;
   }>;
+}
+
+// ───────────────────────────────────────────────────────────────────────────────
+// Task Referral System
+// ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Process a task referral signup when a user signs up with ?tref=CODE
+ * Called from ensureProfileImpl after profile creation
+ */
+export async function processTaskReferralSignup(input: {
+  userId: string;
+  taskReferralCode: string;
+  deviceId?: string | undefined;
+  ipAddress?: string | undefined;
+}): Promise<void> {
+  const { userId, taskReferralCode, deviceId, ipAddress } = input;
+
+  // Determine task type from code format (tier1 or all_countries)
+  const code = taskReferralCode.trim().toUpperCase();
+  let taskType: string;
+  
+  if (code.startsWith("T1-") || code === "TIER1") {
+    taskType = "tier1";
+  } else if (code.startsWith("AC-") || code === "ALLC") {
+    taskType = "all_countries";
+  } else {
+    // Invalid code format
+    console.warn(`[task-referral] Invalid task referral code format: ${code}`);
+    return;
+  }
+
+  // Get the config to find the referrer
+  const { data: config } = await supabaseAdmin
+    .from("task_referral_config")
+    .select("*")
+    .eq("task_type", taskType)
+    .single();
+
+  if (!config || !config.enabled) {
+    console.warn(`[task-referral] Task type ${taskType} is not enabled`);
+    return;
+  }
+
+  // For now, the referrer is encoded in the code itself or we need a lookup table
+  // Since the spec doesn't specify how to identify the referrer from the code,
+  // we'll create a simple format: T1-{USER_ID} or AC-{USER_ID}
+  // Extract referrer ID from code
+  const parts = code.split("-");
+  if (parts.length < 2) {
+    console.warn(`[task-referral] Cannot extract referrer from code: ${code}`);
+    return;
+  }
+  const referrerId = parts.slice(1).join("-"); // Handle UUIDs with dashes
+
+  // Validate referrer exists
+  const { data: referrer } = await supabaseAdmin
+    .from("profiles")
+    .select("id, is_flagged")
+    .eq("id", referrerId)
+    .maybeSingle();
+
+  if (!referrer) {
+    console.warn(`[task-referral] Referrer not found: ${referrerId}`);
+    return;
+  }
+
+  // Reject if referrer is flagged
+  if (referrer.is_flagged) {
+    console.warn(`[task-referral] Referrer is flagged: ${referrerId}`);
+    return;
+  }
+
+  // Reject self-referral
+  if (referrerId === userId) {
+    console.warn(`[task-referral] Self-referral rejected: ${userId}`);
+    return;
+  }
+
+  // Check device_id duplicate (reject if another account used this device_id)
+  if (deviceId && deviceId !== "server") {
+    const { data: existingDevice } = await supabaseAdmin
+      .from("profiles")
+      .select("id")
+      .eq("device_id", deviceId)
+      .neq("id", userId)
+      .limit(1);
+
+    if (existingDevice && existingDevice.length > 0) {
+      console.warn(`[task-referral] Device ID already used by another account: ${deviceId}`);
+      return;
+    }
+  }
+
+  // Perform VPN check (non-blocking)
+  let vpnDetected = false;
+  let vpnRiskScore: number | null = null;
+  
+  if (ipAddress && process.env.PROXYCHECK_API_KEY) {
+    try {
+      const response = await fetch(
+        `https://proxycheck.io/v2/${ipAddress}?key=${process.env.PROXYCHECK_API_KEY}&vpn=1&asn=1`,
+        { method: "GET", timeout: 5000 } as RequestInit,
+      );
+      
+      if (response.ok) {
+        const result = await response.json();
+        const ipData = result[ipAddress];
+        if (ipData) {
+          vpnDetected = ipData.proxy === "yes";
+          vpnRiskScore = ipData.risk || null;
+        }
+      }
+    } catch (error) {
+      console.error("[task-referral] VPN check failed:", error);
+      // Continue anyway - non-blocking
+    }
+  }
+
+  // Create signup record
+  const { error } = await supabaseAdmin
+    .from("task_referral_signups")
+    .insert({
+      referrer_id: referrerId,
+      friend_id: userId,
+      task_type: taskType,
+      referral_code: code,
+      signup_device_id: deviceId || null,
+      signup_ip: ipAddress || null,
+      signup_vpn_detected: vpnDetected,
+      signup_vpn_risk_score: vpnRiskScore,
+      status: "pending",
+    });
+
+  if (error) {
+    console.error("[task-referral] Failed to create signup record:", error);
+    return;
+  }
+
+  console.log(`[task-referral] Signup recorded: ${userId} referred by ${referrerId} for ${taskType}`);
+}
+
+/**
+ * Process a task referral completion when a friend completes a qualifying task
+ * Called from various completion handlers (offer tasks, surveys, microtasks, quests, special tasks)
+ */
+export async function processTaskReferralCompletion(input: {
+  userId: string;
+  completionType: "offer_task" | "survey_task" | "microtask" | "quest" | "special_task";
+  completionReferenceId?: string | null;
+  completionAmountUsd: number;
+  userCountry?: string | null;
+  ipAddress?: string | undefined;
+}): Promise<void> {
+  const { userId, completionType, completionReferenceId, completionAmountUsd, userCountry, ipAddress } = input;
+
+  // Find pending task referral signups for this user
+  const { data: signups } = await supabaseAdmin
+    .from("task_referral_signups")
+    .select("*")
+    .eq("friend_id", userId)
+    .eq("status", "pending");
+
+  if (!signups || signups.length === 0) {
+    // No pending task referrals for this user
+    return;
+  }
+
+  // Perform VPN check at completion (may block payment)
+  let vpnDetected = false;
+  let vpnRiskScore: number | null = null;
+  
+  if (ipAddress && process.env.PROXYCHECK_API_KEY) {
+    try {
+      const response = await fetch(
+        `https://proxycheck.io/v2/${ipAddress}?key=${process.env.PROXYCHECK_API_KEY}&vpn=1&asn=1`,
+        { method: "GET", timeout: 5000 } as RequestInit,
+      );
+      
+      if (response.ok) {
+        const result = await response.json();
+        const ipData = result[ipAddress];
+        if (ipData) {
+          vpnDetected = ipData.proxy === "yes";
+          vpnRiskScore = ipData.risk || null;
+        }
+      }
+    } catch (error) {
+      console.error("[task-referral] VPN check failed:", error);
+      // Continue anyway
+    }
+  }
+
+  // Process each eligible signup
+  for (const signup of signups) {
+    // Check if this is the first qualifying completion for this signup
+    const { data: existingCompletion } = await supabaseAdmin
+      .from("task_referral_completions")
+      .select("id")
+      .eq("signup_id", signup.id)
+      .limit(1);
+
+    if (existingCompletion && existingCompletion.length > 0) {
+      // Already paid for this signup
+      continue;
+    }
+
+    // Call the database payment function
+    const { data: result, error } = await supabaseAdmin.rpc("pay_task_referral_reward", {
+      p_signup_id: signup.id,
+      p_task_type: signup.task_type,
+      p_completion_type: completionType,
+      p_completion_reference_id: completionReferenceId || null,
+      p_completion_amount_usd: completionAmountUsd,
+      p_completion_country: userCountry || null,
+      p_completion_vpn_status: vpnDetected ? "detected" : "clean",
+    });
+
+    if (error) {
+      console.error(`[task-referral] Payment failed for signup ${signup.id}:`, error);
+      continue;
+    }
+
+    const paymentResult = result as {
+      success: boolean;
+      message: string;
+      reward_paid?: number;
+      completion_id?: string;
+    };
+
+    if (paymentResult.success) {
+      console.log(
+        `[task-referral] Paid $${paymentResult.reward_paid} to ${signup.referrer_id} for friend ${userId}`,
+      );
+
+      // Send notification to referrer
+      await notify(
+        signup.referrer_id,
+        "Task Referral Reward",
+        `You earned $${formatMoney(paymentResult.reward_paid || 0)} from your friend's first completion!`,
+        "task_referral",
+      );
+    } else {
+      console.warn(`[task-referral] Payment blocked for signup ${signup.id}: ${paymentResult.message}`);
+    }
+  }
+}
+
+/**
+ * Generate a task referral link for a user
+ */
+export async function generateTaskReferralLink(userId: string, taskType: "tier1" | "all_countries"): Promise<string> {
+  // Format: T1-{USER_ID} or AC-{USER_ID}
+  const prefix = taskType === "tier1" ? "T1" : "AC";
+  const code = `${prefix}-${userId}`;
+  
+  const baseUrl = process.env.VITE_SITE_URL || "https://cashgpt.in";
+  return `${baseUrl}?tref=${code}`;
+}
+
+/**
+ * Get task referral stats for a user
+ */
+export async function getTaskReferralStatsImpl(userId: string): Promise<{
+  tier1: { signups: number; completions: number; earned: number };
+  all_countries: { signups: number; completions: number; earned: number };
+}> {
+  const { data: signups } = await supabaseAdmin
+    .from("task_referral_signups")
+    .select("task_type, status")
+    .eq("referrer_id", userId);
+
+  const { data: completions } = await supabaseAdmin
+    .from("task_referral_completions")
+    .select("signup:task_referral_signups!inner(task_type), reward_paid_usd")
+    .eq("signup.referrer_id", userId);
+
+  const stats = {
+    tier1: { signups: 0, completions: 0, earned: 0 },
+    all_countries: { signups: 0, completions: 0, earned: 0 },
+  };
+
+  if (signups) {
+    for (const signup of signups) {
+      if (signup.task_type === "tier1") {
+        stats.tier1.signups++;
+      } else if (signup.task_type === "all_countries") {
+        stats.all_countries.signups++;
+      }
+    }
+  }
+
+  if (completions) {
+    for (const completion of completions as any[]) {
+      const taskType = completion.signup?.task_type;
+      if (taskType === "tier1") {
+        stats.tier1.completions++;
+        stats.tier1.earned += completion.reward_paid_usd || 0;
+      } else if (taskType === "all_countries") {
+        stats.all_countries.completions++;
+        stats.all_countries.earned += completion.reward_paid_usd || 0;
+      }
+    }
+  }
+
+  return stats;
+}
+
+/**
+ * Get list of friends who signed up via task referral
+ */
+export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<{
+  id: string;
+  taskType: string;
+  friendName: string;
+  signupAt: string;
+  status: string;
+  rewardPaid?: number;
+  completedAt?: string | null;
+}>> {
+  const { data: signups } = await supabaseAdmin
+    .from("task_referral_signups")
+    .select(`
+      id,
+      task_type,
+      status,
+      created_at,
+      friend:profiles!task_referral_signups_friend_id_fkey(name),
+      completion:task_referral_completions(reward_paid_usd, created_at)
+    `)
+    .eq("referrer_id", userId)
+    .order("created_at", { ascending: false });
+
+  if (!signups) return [];
+
+  return signups.map((signup: any) => ({
+    id: signup.id,
+    taskType: signup.task_type,
+    friendName: signup.friend?.name || "Friend",
+    signupAt: signup.created_at,
+    status: signup.status,
+    rewardPaid: signup.completion?.[0]?.reward_paid_usd,
+    completedAt: signup.completion?.[0]?.created_at || null,
+  }));
+}
+
+// ───────────────────────────────────────────────────────────────────────────────
+// Admin: Task Referral Management
+// ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Update task referral configuration (admin only)
+ */
+export async function adminUpdateTaskReferralConfigImpl(
+  adminId: string,
+  taskType: "tier1" | "all_countries",
+  updates: {
+    enabled?: boolean;
+    reward_usd?: number;
+    daily_limit?: number | null;
+    weekly_limit?: number | null;
+    monthly_limit?: number | null;
+  },
+): Promise<void> {
+  const { data: admin } = await supabaseAdmin
+    .from("profiles")
+    .select("id")
+    .eq("id", adminId)
+    .single();
+
+  if (!admin) {
+    throw new Error("Admin not found");
+  }
+
+  const { error: updateError } = await supabaseAdmin
+    .from("task_referral_config")
+    .update(updates)
+    .eq("task_type", taskType);
+
+  if (updateError) {
+    throw new Error(`Failed to update config: ${updateError.message}`);
+  }
+
+  // Log the change
+  await supabaseAdmin.from("task_referral_audit").insert({
+    admin_id: adminId,
+    action: "config_update",
+    task_type: taskType,
+    details: { updates },
+  });
+}
+
+/**
+ * Get task referral audit log (admin only)
+ */
+export async function adminGetTaskReferralAuditImpl(adminId: string, params: {
+  taskType?: string;
+  action?: string;
+  limit?: number;
+}): Promise<Array<{
+  id: string;
+  adminId: string;
+  adminName: string;
+  action: string;
+  taskType: string | null;
+  signupId: string | null;
+  details: any;
+  createdAt: string;
+}>> {
+  const { data: admin } = await supabaseAdmin
+    .from("profiles")
+    .select("id")
+    .eq("id", adminId)
+    .single();
+
+  if (!admin) {
+    throw new Error("Admin not found");
+  }
+
+  let query = supabaseAdmin
+    .from("task_referral_audit")
+    .select(`
+      id,
+      admin_id,
+      admin:profiles!task_referral_audit_admin_id_fkey(name),
+      action,
+      task_type,
+      signup_id,
+      details,
+      created_at
+    `)
+    .order("created_at", { ascending: false });
+
+  if (params.taskType) {
+    query = query.eq("task_type", params.taskType);
+  }
+
+  if (params.action) {
+    query = query.eq("action", params.action);
+  }
+
+  if (params.limit) {
+    query = query.limit(params.limit);
+  } else {
+    query = query.limit(100);
+  }
+
+  const { data: logs, error } = await query;
+
+  if (error) {
+    throw new Error(`Failed to fetch audit log: ${error.message}`);
+  }
+
+  return (logs || []).map((log: any) => ({
+    id: log.id,
+    adminId: log.admin_id,
+    adminName: log.admin?.name || "Admin",
+    action: log.action,
+    taskType: log.task_type,
+    signupId: log.signup_id,
+    details: log.details,
+    createdAt: log.created_at,
+  }));
+}
+
+/**
+ * Override task referral payment status (admin only)
+ */
+export async function adminOverrideTaskReferralImpl(
+  adminId: string,
+  signupId: string,
+  action: "approve" | "reject",
+  reason: string,
+): Promise<void> {
+  const { data: admin } = await supabaseAdmin
+    .from("profiles")
+    .select("id")
+    .eq("id", adminId)
+    .single();
+
+  if (!admin) {
+    throw new Error("Admin not found");
+  }
+
+  const { data: signup } = await supabaseAdmin
+    .from("task_referral_signups")
+    .select("*")
+    .eq("id", signupId)
+    .single();
+
+  if (!signup) {
+    throw new Error("Signup not found");
+  }
+
+  if (action === "approve") {
+    // Mark as eligible for payment
+    await supabaseAdmin
+      .from("task_referral_signups")
+      .update({ admin_override: true, admin_override_reason: reason })
+      .eq("id", signupId);
+  } else {
+    // Mark as rejected
+    await supabaseAdmin
+      .from("task_referral_signups")
+      .update({ status: "rejected", admin_override: true, admin_override_reason: reason })
+      .eq("id", signupId);
+  }
+
+  // Log the action
+  await supabaseAdmin.from("task_referral_audit").insert({
+    admin_id: adminId,
+    action: `manual_${action}`,
+    signup_id: signupId,
+    details: { reason },
+  });
 }

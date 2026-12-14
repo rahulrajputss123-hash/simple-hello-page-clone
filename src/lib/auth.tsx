@@ -65,8 +65,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         typeof window !== "undefined"
           ? (safeStorage.getItem("coinquest.ref") ?? undefined)
           : undefined;
+      const taskReferralCode =
+        typeof window !== "undefined"
+          ? (safeStorage.getItem("coinquest.tref") ?? undefined)
+          : undefined;
+      
+      // Get IP address for VPN check (best effort)
+      let ipAddress: string | undefined;
+      try {
+        const response = await fetch("https://api.ipify.org?format=json");
+        const ipData = await response.json();
+        ipAddress = ipData.ip;
+      } catch {
+        // Ignore errors, IP is optional
+      }
+      
       return (await ensureProfile({
-        data: { deviceId: getDeviceId(), ...(referralCode ? { referralCode } : {}) },
+        data: { 
+          deviceId: getDeviceId(), 
+          ...(referralCode ? { referralCode } : {}),
+          ...(taskReferralCode ? { taskReferralCode } : {}),
+          ...(ipAddress ? { ipAddress } : {}),
+        },
       })) as Profile;
     },
   });

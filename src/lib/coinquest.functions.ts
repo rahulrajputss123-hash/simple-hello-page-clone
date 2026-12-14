@@ -11,7 +11,9 @@ export const ensureProfile = createServerFn({ method: "POST" })
         name: z.string().trim().max(80).optional(),
         phone: z.string().trim().max(30).optional(),
         referralCode: z.string().trim().max(20).optional(),
+        taskReferralCode: z.string().trim().max(50).optional(),
         deviceId: z.string().trim().max(64).optional(),
+        ipAddress: z.string().trim().max(45).optional(),
       })
       .parse(input ?? {}),
   )
@@ -740,4 +742,92 @@ export const exportPayoutsCsv = createServerFn({ method: "POST" })
   .handler(withServerTiming("exportPayoutsCsv", async (ctx) => {
     const { exportPayoutsCsvImpl } = await import("@/lib/coinquest.server");
     return exportPayoutsCsvImpl(ctx, ctx.data);
+  }));
+
+// ============================================================================
+// Task Referral System
+// ============================================================================
+
+export const generateTaskReferralLink = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({ taskType: z.enum(["tier1", "all_countries"]) }).parse(input),
+  )
+  .handler(withServerTiming("generateTaskReferralLink", async ({ data, context }) => {
+    const { generateTaskReferralLink } = await import("./coinquest.server");
+    return generateTaskReferralLink(context.userId, data.taskType);
+  }));
+
+export const getTaskReferralStats = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(withServerTiming("getTaskReferralStats", async ({ context }) => {
+    const { getTaskReferralStatsImpl } = await import("./coinquest.server");
+    return getTaskReferralStatsImpl(context.userId);
+  }));
+
+export const getTaskReferralFriends = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(withServerTiming("getTaskReferralFriends", async ({ context }) => {
+    const { getTaskReferralFriendsImpl } = await import("./coinquest.server");
+    return getTaskReferralFriendsImpl(context.userId);
+  }));
+
+export const adminUpdateTaskReferralConfig = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      taskType: z.enum(["tier1", "all_countries"]),
+      enabled: z.boolean().optional(),
+      rewardUsd: z.number().positive().max(100).optional(),
+      dailyLimit: z.number().int().positive().nullable().optional(),
+      weeklyLimit: z.number().int().positive().nullable().optional(),
+      monthlyLimit: z.number().int().positive().nullable().optional(),
+    }).parse(input),
+  )
+  .handler(withServerTiming("adminUpdateTaskReferralConfig", async ({ data, context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminUpdateTaskReferralConfigImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    
+    const { taskType, ...updates } = data;
+    const mappedUpdates: any = {};
+    if (updates.enabled !== undefined) mappedUpdates.enabled = updates.enabled;
+    if (updates.rewardUsd !== undefined) mappedUpdates.reward_usd = updates.rewardUsd;
+    if (updates.dailyLimit !== undefined) mappedUpdates.daily_limit = updates.dailyLimit;
+    if (updates.weeklyLimit !== undefined) mappedUpdates.weekly_limit = updates.weeklyLimit;
+    if (updates.monthlyLimit !== undefined) mappedUpdates.monthly_limit = updates.monthlyLimit;
+    
+    return adminUpdateTaskReferralConfigImpl(context.userId, taskType, mappedUpdates);
+  }));
+
+export const adminGetTaskReferralAudit = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      taskType: z.string().optional(),
+      action: z.string().optional(),
+      limit: z.number().int().positive().optional(),
+    }).parse(input ?? {}),
+  )
+  .handler(withServerTiming("adminGetTaskReferralAudit", async ({ data, context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminGetTaskReferralAuditImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminGetTaskReferralAuditImpl(context.userId, data);
+  }));
+
+export const adminOverrideTaskReferral = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      signupId: z.string().uuid(),
+      action: z.enum(["approve", "reject"]),
+      reason: z.string().trim().min(2).max(500),
+    }).parse(input),
+  )
+  .handler(withServerTiming("adminOverrideTaskReferral", async ({ data, context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminOverrideTaskReferralImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminOverrideTaskReferralImpl(context.userId, data.signupId, data.action, data.reason);
   }));
