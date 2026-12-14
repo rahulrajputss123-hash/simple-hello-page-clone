@@ -56,6 +56,7 @@ import { Route as AuthenticatedTaskReferralTaskTypeRouteImport } from './routes/
 import { Route as ApiAnalyticsTrackRouteImport } from './routes/api/analytics/track'
 import { Route as ApiCronCleanupEventsRouteImport } from './routes/api/cron/cleanup-events'
 import { Route as ApiCronRefreshOfferFeedRouteImport } from './routes/api/cron/refresh-offer-feed'
+import { Route as ApiCronTaskReferralVpnRecheckRouteImport } from './routes/api/cron/task-referral-vpn-recheck'
 import { Route as ApiPublicMarketplacePostbackRouteImport } from './routes/api/public/marketplace-postback'
 import { Route as ApiPublicRazorpayWebhookRouteImport } from './routes/api/public/razorpay-webhook'
 import { Route as AuthenticatedAdvertiserEditIdRouteImport } from './routes/_authenticated/advertiser/edit.$id'
@@ -321,6 +322,12 @@ const ApiCronRefreshOfferFeedRoute = ApiCronRefreshOfferFeedRouteImport.update({
   path: '/api/cron/refresh-offer-feed',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCronTaskReferralVpnRecheckRoute =
+  ApiCronTaskReferralVpnRecheckRouteImport.update({
+    id: '/api/cron/task-referral-vpn-recheck',
+    path: '/api/cron/task-referral-vpn-recheck',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicMarketplacePostbackRoute =
   ApiPublicMarketplacePostbackRouteImport.update({
     id: '/api/public/marketplace-postback',
@@ -458,6 +465,7 @@ export interface FileRoutesByFullPath {
   '/api/analytics/track': typeof ApiAnalyticsTrackRoute
   '/api/cron/cleanup-events': typeof ApiCronCleanupEventsRoute
   '/api/cron/refresh-offer-feed': typeof ApiCronRefreshOfferFeedRoute
+  '/api/cron/task-referral-vpn-recheck': typeof ApiCronTaskReferralVpnRecheckRoute
   '/api/public/marketplace-postback': typeof ApiPublicMarketplacePostbackRoute
   '/api/public/razorpay-webhook': typeof ApiPublicRazorpayWebhookRoute
   '/advertiser/edit/$id': typeof AuthenticatedAdvertiserEditIdRoute
@@ -521,6 +529,7 @@ export interface FileRoutesByTo {
   '/api/analytics/track': typeof ApiAnalyticsTrackRoute
   '/api/cron/cleanup-events': typeof ApiCronCleanupEventsRoute
   '/api/cron/refresh-offer-feed': typeof ApiCronRefreshOfferFeedRoute
+  '/api/cron/task-referral-vpn-recheck': typeof ApiCronTaskReferralVpnRecheckRoute
   '/api/public/marketplace-postback': typeof ApiPublicMarketplacePostbackRoute
   '/api/public/razorpay-webhook': typeof ApiPublicRazorpayWebhookRoute
   '/advertiser/edit/$id': typeof AuthenticatedAdvertiserEditIdRoute
@@ -586,6 +595,7 @@ export interface FileRoutesById {
   '/api/analytics/track': typeof ApiAnalyticsTrackRoute
   '/api/cron/cleanup-events': typeof ApiCronCleanupEventsRoute
   '/api/cron/refresh-offer-feed': typeof ApiCronRefreshOfferFeedRoute
+  '/api/cron/task-referral-vpn-recheck': typeof ApiCronTaskReferralVpnRecheckRoute
   '/api/public/marketplace-postback': typeof ApiPublicMarketplacePostbackRoute
   '/api/public/razorpay-webhook': typeof ApiPublicRazorpayWebhookRoute
   '/_authenticated/advertiser/edit/$id': typeof AuthenticatedAdvertiserEditIdRoute
@@ -651,6 +661,7 @@ export interface FileRouteTypes {
     | '/api/analytics/track'
     | '/api/cron/cleanup-events'
     | '/api/cron/refresh-offer-feed'
+    | '/api/cron/task-referral-vpn-recheck'
     | '/api/public/marketplace-postback'
     | '/api/public/razorpay-webhook'
     | '/advertiser/edit/$id'
@@ -714,6 +725,7 @@ export interface FileRouteTypes {
     | '/api/analytics/track'
     | '/api/cron/cleanup-events'
     | '/api/cron/refresh-offer-feed'
+    | '/api/cron/task-referral-vpn-recheck'
     | '/api/public/marketplace-postback'
     | '/api/public/razorpay-webhook'
     | '/advertiser/edit/$id'
@@ -778,6 +790,7 @@ export interface FileRouteTypes {
     | '/api/analytics/track'
     | '/api/cron/cleanup-events'
     | '/api/cron/refresh-offer-feed'
+    | '/api/cron/task-referral-vpn-recheck'
     | '/api/public/marketplace-postback'
     | '/api/public/razorpay-webhook'
     | '/_authenticated/advertiser/edit/$id'
@@ -815,6 +828,7 @@ export interface RootRouteChildren {
   ApiAnalyticsTrackRoute: typeof ApiAnalyticsTrackRoute
   ApiCronCleanupEventsRoute: typeof ApiCronCleanupEventsRoute
   ApiCronRefreshOfferFeedRoute: typeof ApiCronRefreshOfferFeedRoute
+  ApiCronTaskReferralVpnRecheckRoute: typeof ApiCronTaskReferralVpnRecheckRoute
   ApiPublicMarketplacePostbackRoute: typeof ApiPublicMarketplacePostbackRoute
   ApiPublicRazorpayWebhookRoute: typeof ApiPublicRazorpayWebhookRoute
   ApiPublicFeedPostbackAdbluemediaRoute: typeof ApiPublicFeedPostbackAdbluemediaRoute
@@ -1156,6 +1170,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronRefreshOfferFeedRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cron/task-referral-vpn-recheck': {
+      id: '/api/cron/task-referral-vpn-recheck'
+      path: '/api/cron/task-referral-vpn-recheck'
+      fullPath: '/api/cron/task-referral-vpn-recheck'
+      preLoaderRoute: typeof ApiCronTaskReferralVpnRecheckRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/marketplace-postback': {
       id: '/api/public/marketplace-postback'
       path: '/api/public/marketplace-postback'
@@ -1375,6 +1396,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAnalyticsTrackRoute: ApiAnalyticsTrackRoute,
   ApiCronCleanupEventsRoute: ApiCronCleanupEventsRoute,
   ApiCronRefreshOfferFeedRoute: ApiCronRefreshOfferFeedRoute,
+  ApiCronTaskReferralVpnRecheckRoute: ApiCronTaskReferralVpnRecheckRoute,
   ApiPublicMarketplacePostbackRoute: ApiPublicMarketplacePostbackRoute,
   ApiPublicRazorpayWebhookRoute: ApiPublicRazorpayWebhookRoute,
   ApiPublicFeedPostbackAdbluemediaRoute: ApiPublicFeedPostbackAdbluemediaRoute,

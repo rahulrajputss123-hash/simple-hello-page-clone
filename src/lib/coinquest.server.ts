@@ -388,43 +388,6 @@ export async function creditWallet(
     }
   }
 
-  // Process task referral completion for DIRECT creditWallet calls
-  // Sources: quest, task (microtasks + special tasks)
-  // Note: offer_task and survey_task use database RPCs, hooked separately
-  if (!result.duplicate && ["quest", "task"].includes(source)) {
-    try {
-      // Get user's country for eligibility check
-      const { data: profile } = await supabaseAdmin
-        .from("profiles")
-        .select("country")
-        .eq("id", userId)
-        .maybeSingle();
-
-      if (source === "quest") {
-        await processTaskReferralCompletion({
-          userId,
-          completionType: "quest",
-          completionReferenceId: referenceId,
-          completionAmountUsd: amount,
-          userCountry: profile?.country || null,
-        });
-      } else {
-        // source="task" is used for both microtasks and special tasks
-        // Can't distinguish here, but both qualify
-        await processTaskReferralCompletion({
-          userId,
-          completionType: "microtask",
-          completionReferenceId: referenceId,
-          completionAmountUsd: amount,
-          userCountry: profile?.country || null,
-        });
-      }
-    } catch (error) {
-      // Task referral automation must never fail the credit
-      console.error("[task-referral] completion processing failed", { userId, source, error });
-    }
-  }
-
   return result;
 }
 
@@ -2944,253 +2907,66 @@ export async function exportPayoutsCsvImpl(ctx: RequestContext, data: {
 // ───────────────────────────────────────────────────────────────────────────────
 
 /**
- * Extract IP address from request (server-side only)
- */
-function getIpFromRequest(request?: any): string | null {
-  if (!request) return null;
-  
-  // Try various headers in order of preference
-  const headers = [
-    'cf-connecting-ip', // Cloudflare
-    'x-real-ip', // Nginx
-    'x-forwarded-for', // Standard proxy header
-    'x-client-ip', // Some proxies
-  ];
-  
-  for (const header of headers) {
-    const value = request.headers?.get?.(header) ?? request.headers?.[header];
-    if (value) {
-      // x-forwarded-for can be a comma-separated list; take the first
-      const ip = String(value).split(',')[0].trim();
-      if (ip) return ip;
-    }
-  }
-  
-  // Fallback to request IP if available
-  return request.ip ?? request.socket?.remoteAddress ?? null;
-}
-
-/**
- * Detect country from request headers (Cloudflare CF-IPCountry)
- */
-function getCountryFromRequest(request?: any): string | null {
-  if (!request) return null;
-  
-  // Cloudflare sets CF-IPCountry header
-  const country = request.headers?.get?.('cf-ipcountry') ?? request.headers?.['cf-ipcountry'];
-  if (country && typeof country === 'string' && country !== 'XX') {
-    return country.toUpperCase();
-  }
-  
-  return null;
-}
-
-/**
- * Process a task referral signup when a user signs up with ?tref=CODE
- * Called from ensureProfileImpl after profile creation
+ * Process task referral signup using the database RPC
+ * Called from ensureProfileImpl after profile creation only for newly created profiles
  */
 export async function processTaskReferralSignup(input: {
   userId: string;
   taskReferralCode: string;
   deviceId?: string | undefined;
-  request?: any; // For extracting IP and country server-side
+  request?: any;
 }): Promise<void> {
   const { userId, taskReferralCode, deviceId, request } = input;
   
-  // Get IP address and country server-side
-  const ipAddress = getIpFromRequest(request);
-  const signupCountry = getCountryFromRequest(request);
+  try {
+    // Get country and IP from request using the existing geo detection
+    const { detectCountryFromRequest, detectIpFromRequest } = await import("./offers/geo.server");
+    const country = detectCountryFromRequest() || null;
+    const ip = detectIpFromRequest() || null;
 
-  // Determine task type from code format (tier1 or all_countries)
-  const code = taskReferralCode.trim().toUpperCase();
-  let taskType: string;
-  
-  if (code.startsWith("T1-") || code === "TIER1") {
-    taskType = "tier1";
-  } else if (code.startsWith("AC-") || code === "ALLC") {
-    taskType = "all_countries";
-  } else {
-    // Invalid code format
-    console.warn(`[task-referral] Invalid task referral code format: ${code}`);
-    return;
-  }
-
-  // Extract referrer ID from code format: T1-{USER_ID} or AC-{USER_ID}
-  const parts = code.split("-");
-  if (parts.length < 2) {
-    console.warn(`[task-referral] Cannot extract referrer from code: ${code}`);
-    return;
-  }
-  const referrerId = parts.slice(1).join("-"); // Handle UUIDs with dashes
-
-  // Validate referrer exists
-  const { data: referrer } = await supabaseAdmin
-    .from("profiles")
-    .select("id, is_flagged")
-    .eq("id", referrerId)
-    .maybeSingle();
-
-  if (!referrer) {
-    console.warn(`[task-referral] Referrer not found: ${referrerId}`);
-    return;
-  }
-
-  // Reject if referrer is flagged
-  if (referrer.is_flagged) {
-    console.warn(`[task-referral] Referrer is flagged: ${referrerId}`);
-    return;
-  }
-
-  // Reject self-referral
-  if (referrerId === userId) {
-    console.warn(`[task-referral] Self-referral rejected: ${userId}`);
-    return;
-  }
-
-  // Check device_id duplicate (reject if another account used this device_id)
-  if (deviceId && deviceId !== "server") {
-    const { data: existingDevice } = await supabaseAdmin
-      .from("profiles")
-      .select("id")
-      .eq("device_id", deviceId)
-      .neq("id", userId)
-      .limit(1);
-
-    if (existingDevice && existingDevice.length > 0) {
-      console.warn(`[task-referral] Device ID already used by another account: ${deviceId}`);
-      return;
-    }
-  }
-
-  // Perform VPN check (non-blocking)
-  let vpnStatus = 'pending';
-  let vpnRiskScore: number | null = null;
-  
-  if (ipAddress && process.env.PROXYCHECK_API_KEY) {
-    try {
-      const response = await fetch(
-        `https://proxycheck.io/v2/${ipAddress}?key=${process.env.PROXYCHECK_API_KEY}&vpn=1&asn=1`,
-        { method: "GET" }
-      );
-      
-      if (response.ok) {
-        const result = await response.json();
-        const ipData = result[ipAddress];
-        if (ipData) {
-          const isProxy = ipData.proxy === "yes";
-          vpnStatus = isProxy ? 'detected' : 'clean';
-          vpnRiskScore = ipData.risk || null;
-        } else {
-          vpnStatus = 'check_failed';
+    // Check VPN status with proxycheck.io (never block signup)
+    let vpnStatus: 'clean' | 'detected' | 'check_failed' = 'check_failed';
+    
+    if (ip && process.env.PROXYCHECK_API_KEY) {
+      try {
+        const response = await fetch(
+          `https://proxycheck.io/v2/${ip}?key=${process.env.PROXYCHECK_API_KEY}&vpn=1&asn=1`,
+          { method: "GET", signal: AbortSignal.timeout(5000) }
+        );
+        
+        if (response.ok) {
+          const result = await response.json();
+          const ipData = result[ip];
+          if (ipData && ipData.proxy !== undefined) {
+            vpnStatus = ipData.proxy === "yes" ? 'detected' : 'clean';
+          }
         }
-      } else {
-        vpnStatus = 'check_failed';
+      } catch (error) {
+        // VPN check errors are silent, we just mark as check_failed
+        console.warn("[task-referral] VPN check error:", error);
       }
-    } catch (error) {
-      console.error("[task-referral] VPN check failed:", error);
-      vpnStatus = 'check_failed';
-    }
-  }
-
-  // Create signup record
-  const { error } = await supabaseAdmin
-    .from("task_referral_signups")
-    .insert({
-      referrer_id: referrerId,
-      friend_id: userId,
-      task_type: taskType,
-      referral_code: code,
-      signup_country: signupCountry,
-      signup_device_id: deviceId || null,
-      signup_ip: ipAddress || null,
-      signup_vpn_status: vpnStatus,
-      signup_vpn_risk_score: vpnRiskScore,
-      status: 'pending',
-    });
-
-  if (error) {
-    console.error("[task-referral] Failed to create signup record:", error);
-    return;
-  }
-
-  console.log(`[task-referral] Signup recorded: ${userId} referred by ${referrerId} for ${taskType} (country: ${signupCountry}, VPN: ${vpnStatus})`);
-}
-
-/**
- * Process a task referral completion when a friend completes a qualifying task
- * Called after wallet credit succeeds for qualifying sources
- */
-export async function processTaskReferralCompletion(input: {
-  userId: string;
-  completionType: "offer_task" | "survey_task" | "microtask" | "quest" | "special_task";
-  completionReferenceId?: string | null;
-  completionAmountUsd: number;
-  userCountry?: string | null;
-}): Promise<void> {
-  const { userId, completionType, completionReferenceId, completionAmountUsd, userCountry } = input;
-
-  // Find pending task referral signups for this user
-  const { data: signups } = await supabaseAdmin
-    .from("task_referral_signups")
-    .select("*")
-    .eq("friend_id", userId)
-    .eq("status", "pending");
-
-  if (!signups || signups.length === 0) {
-    // No pending task referrals for this user
-    return;
-  }
-
-  // Process each eligible signup
-  for (const signup of signups) {
-    // Check if this is the first qualifying completion for this signup
-    const { data: existingCompletion } = await supabaseAdmin
-      .from("task_referral_completions")
-      .select("id")
-      .eq("signup_id", signup.id)
-      .limit(1);
-
-    if (existingCompletion && existingCompletion.length > 0) {
-      // Already paid for this signup
-      continue;
     }
 
-    // Call the database payment function (corrected signature)
-    const { data: result, error } = await supabaseAdmin.rpc("pay_task_referral_reward", {
-      p_signup_id: signup.id,
-      p_completion_type: completionType,
-      p_completion_reference_id: completionReferenceId || null,
-      p_completion_amount_usd: completionAmountUsd,
-      p_completion_country: userCountry || null,
+    // Call the database RPC with service role
+    const { data, error } = await supabaseAdmin.rpc('register_task_referral', {
+      p_friend_id: userId,
+      p_code: taskReferralCode,
+      p_country: country,
+      p_ip: ip,
+      p_device_id: deviceId || null,
+      p_vpn_status: vpnStatus,
     });
 
     if (error) {
-      console.error(`[task-referral] Payment failed for signup ${signup.id}:`, error);
-      continue;
+      console.error("[task-referral] RPC error:", error);
+      return;
     }
 
-    const paymentResult = result as {
-      success: boolean;
-      message: string;
-      reward_paid?: number;
-      completion_id?: string;
-    };
-
-    if (paymentResult.success) {
-      console.log(
-        `[task-referral] Paid $${paymentResult.reward_paid} to ${signup.referrer_id} for friend ${userId}`,
-      );
-
-      // Send notification to referrer
-      await notify(
-        signup.referrer_id,
-        "Task Referral Reward",
-        `You earned $${formatMoney(paymentResult.reward_paid || 0)} from your friend's first completion!`,
-        "task_referral",
-      );
-    } else {
-      console.log(`[task-referral] Payment not ready for signup ${signup.id}: ${paymentResult.message}`);
-    }
+    // Log the result (data contains the return value like 'registered', 'disabled', etc.)
+    console.log(`[task-referral] Registration result for ${userId}: ${data}`);
+  } catch (error) {
+    // Task referral must never block user signup
+    console.error("[task-referral] Signup processing failed:", error);
   }
 }
 
@@ -3198,9 +2974,20 @@ export async function processTaskReferralCompletion(input: {
  * Generate a task referral link for a user
  */
 export async function generateTaskReferralLink(userId: string, taskType: "tier1" | "all_countries"): Promise<string> {
-  // Format: T1-{USER_ID} or AC-{USER_ID}
+  // Get user's referral_code from profile
+  const { data: profile } = await supabaseAdmin
+    .from("profiles")
+    .select("referral_code")
+    .eq("id", userId)
+    .single();
+    
+  if (!profile) {
+    throw new Error("Profile not found");
+  }
+  
+  // Format: T1-{referral_code} or AC-{referral_code}
   const prefix = taskType === "tier1" ? "T1" : "AC";
-  const code = `${prefix}-${userId}`;
+  const code = `${prefix}-${profile.referral_code}`;
   
   const baseUrl = process.env.VITE_SITE_URL || "https://cashgpt.in";
   return `${baseUrl}?tref=${code}`;

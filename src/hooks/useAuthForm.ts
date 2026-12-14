@@ -25,12 +25,12 @@ export const signinSchema = z.object({
 
 export const signupSchema = signinSchema.extend({
   name: z.string().trim().min(2, "Please enter your full name").max(80),
-  referralCode: z.string().trim().max(20).optional(),
+  referralCode: z.string().trim().max(255).optional(),
 });
 
 /** Signup without a name field, for the compact landing-page form. */
 export const signupWithoutNameSchema = signinSchema.extend({
-  referralCode: z.string().trim().max(20).optional(),
+  referralCode: z.string().trim().max(255).optional(),
 });
 
 export type UseAuthFormOptions = {
@@ -61,7 +61,7 @@ export function useAuthForm({
   const navigate = useNavigate();
 
   // Capture ?ref=CODE from an invite link so the profile is attributed on first sign-in.
-  // Also capture ?tref=CODE for task referral system
+  // Also capture ?tref=CODE for task referral system (no length limit, formats: T1-{code} or AC-{code})
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const ref = params.get("ref");
@@ -69,7 +69,7 @@ export function useAuthForm({
     
     // Task referral takes precedence if both are present
     if (tref) {
-      const clean = tref.trim().toUpperCase().slice(0, 20);
+      const clean = tref.trim().toUpperCase();
       safeStorage.setItem("coinquest.tref", clean);
       safeStorage.removeItem("coinquest.ref"); // Clear regular referral if tref is set
     } else if (ref) {

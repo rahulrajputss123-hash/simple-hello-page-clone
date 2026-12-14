@@ -580,20 +580,6 @@ export async function processToroxPostback(
       providerSlug: "torox",
       externalLeadId: dedupKey,
     });
-    
-    // 15b. Process task referral if this was an offer task completion (non-fatal)
-    try {
-      const { processTaskReferralCompletion } = await import("../coinquest.server");
-      await processTaskReferralCompletion({
-        userId,
-        completionType: "offer_task",
-        completionReferenceId: claimInsert.data.id,
-        completionAmountUsd: reward,
-        userCountry: null, // Will be fetched from profile
-      });
-    } catch (error) {
-      console.error("[task-referral] offer_task completion processing failed:", error);
-    }
   }
 
   // 16. Pay referral milestone (non-fatal)
