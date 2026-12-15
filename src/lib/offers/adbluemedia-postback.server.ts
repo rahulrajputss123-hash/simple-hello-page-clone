@@ -228,6 +228,24 @@ export async function processAdBlueMediaPostback(
     context: { offerId: offer.id, externalOfferId, leadId, networkPayout: payoutAmount },
   });
 
+  // 11a. Check for active offer task (Network Offer Tasks feature)
+  const { getActiveOfferTask, processOfferTaskCompletion } = await import("@/lib/offer-tasks.server");
+  const offerTask = await getActiveOfferTask(offer.id);
+
+  // 11b. Log offer task completion if applicable
+  if (offerTask) {
+    await processOfferTaskCompletion({
+      offerTaskId: offerTask.id,
+      offerId: offer.id,
+      userId,
+      offerClaimId: claimInsert.data.id,
+      networkPayoutUsd: payoutAmount,
+      rewardAmount: reward,
+      providerSlug: "adbluemedia",
+      externalLeadId: leadId,
+    });
+  }
+
   // 12. Pay referral milestone (non-fatal)
   try {
     await payReferralMilestone(userId, "earning", "Referral: friend's first earning");
