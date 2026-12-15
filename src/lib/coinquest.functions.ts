@@ -821,7 +821,7 @@ export const adminOverrideTaskReferral = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) =>
     z.object({
       signupId: z.string().uuid(),
-      action: z.enum(["approve", "reject"]),
+      action: z.enum(["approve", "reject", "reverse"]),
       reason: z.string().trim().min(2).max(500),
     }).parse(input),
   )

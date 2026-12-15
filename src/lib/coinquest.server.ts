@@ -2995,6 +2995,7 @@ export async function generateTaskReferralLink(userId: string, taskType: "tier1"
 
 /**
  * Get task referral stats for a user
+ * Computes from task_referral_signups: status 'paid' = completion
  */
 export async function getTaskReferralStatsImpl(userId: string): Promise<{
   tier1: { signups: number; completions: number; earned: number };
@@ -3002,13 +3003,8 @@ export async function getTaskReferralStatsImpl(userId: string): Promise<{
 }> {
   const { data: signups } = await supabaseAdmin
     .from("task_referral_signups")
-    .select("task_type, status")
+    .select("task_type, status, reward_paid_usd")
     .eq("referrer_id", userId);
-
-  const { data: completions } = await supabaseAdmin
-    .from("task_referral_completions")
-    .select("signup:task_referral_signups!inner(task_type), reward_paid_usd")
-    .eq("signup.referrer_id", userId);
 
   const stats = {
     tier1: { signups: 0, completions: 0, earned: 0 },
@@ -3017,23 +3013,15 @@ export async function getTaskReferralStatsImpl(userId: string): Promise<{
 
   if (signups) {
     for (const signup of signups) {
-      if (signup.task_type === "tier1") {
-        stats.tier1.signups++;
-      } else if (signup.task_type === "all_countries") {
-        stats.all_countries.signups++;
-      }
-    }
-  }
-
-  if (completions) {
-    for (const completion of completions as any[]) {
-      const taskType = completion.signup?.task_type;
-      if (taskType === "tier1") {
-        stats.tier1.completions++;
-        stats.tier1.earned += completion.reward_paid_usd || 0;
-      } else if (taskType === "all_countries") {
-        stats.all_countries.completions++;
-        stats.all_countries.earned += completion.reward_paid_usd || 0;
+      const taskType = signup.task_type as "tier1" | "all_countries";
+      
+      // Count all signups
+      stats[taskType].signups++;
+      
+      // Count paid signups as completions
+      if (signup.status === "paid") {
+        stats[taskType].completions++;
+        stats[taskType].earned += signup.reward_paid_usd || 0;
       }
     }
   }
@@ -3044,6 +3032,7 @@ export async function getTaskReferralStatsImpl(userId: string): Promise<{
 /**
  * Get list of friends who signed up via task referral (MASKED DATA ONLY)
  * Returns only public information - no IPs, device IDs, or VPN details
+ * Computes from task_referral_signups: status 'paid' = completion
  */
 export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<{
   id: string;
@@ -3061,7 +3050,9 @@ export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<
       id,
       task_type,
       status,
+      reward_paid_usd,
       created_at,
+      paid_at,
       friend:profiles!task_referral_signups_friend_id_fkey(name)
     `)
     .eq("referrer_id", userId)
@@ -3069,27 +3060,15 @@ export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<
 
   if (!signups) return [];
 
-  // Fetch completion data separately
-  const signupIds = signups.map((s: any) => s.id);
-  const { data: completions } = await supabaseAdmin
-    .from("task_referral_completions")
-    .select("signup_id, reward_paid_usd, created_at")
-    .in("signup_id", signupIds);
-
-  const completionMap = new Map(
-    (completions || []).map((c: any) => [c.signup_id, c])
-  );
-
   return signups.map((signup: any) => {
-    const completion = completionMap.get(signup.id);
     return {
       id: signup.id,
       taskType: signup.task_type,
       friendName: signup.friend?.name || "Friend",
       signupAt: signup.created_at,
       status: signup.status,
-      rewardPaid: completion?.reward_paid_usd,
-      completedAt: completion?.created_at || null,
+      rewardPaid: signup.status === "paid" ? signup.reward_paid_usd : undefined,
+      completedAt: signup.paid_at || null,
     };
   });
 }
@@ -3100,16 +3079,23 @@ export async function getTaskReferralFriendsImpl(userId: string): Promise<Array<
 
 /**
  * Update task referral configuration (admin only)
+ * Only updates real columns from migration schema
  */
 export async function adminUpdateTaskReferralConfigImpl(
   adminId: string,
   taskType: "tier1" | "all_countries",
   updates: {
     enabled?: boolean;
+    title?: string;
+    description?: string;
     reward_usd?: number;
-    daily_limit?: number | null;
-    weekly_limit?: number | null;
-    monthly_limit?: number | null;
+    eligible_countries?: string[];
+    require_vpn_check?: boolean;
+    allowed_types?: string[];
+    min_friend_earning_usd?: number;
+    max_friends_per_user?: number | null;
+    max_friends_per_day?: number | null;
+    total_budget_usd?: number | null;
   },
 ): Promise<void> {
   const { data: admin } = await supabaseAdmin
@@ -3131,12 +3117,11 @@ export async function adminUpdateTaskReferralConfigImpl(
     throw new Error(`Failed to update config: ${updateError.message}`);
   }
 
-  // Log the change
+  // Log the change (audit table only has admin_id, action, details - no task_type column)
   await supabaseAdmin.from("task_referral_audit").insert({
     admin_id: adminId,
     action: "config_update",
-    task_type: taskType,
-    details: { updates },
+    details: { task_type: taskType, updates },
   });
 }
 
@@ -3215,13 +3200,14 @@ export async function adminGetTaskReferralAuditImpl(adminId: string, params: {
 
 /**
  * Override task referral payment status (admin only)
+ * Calls admin_task_referral_action RPC with approve, reject, or reverse
  */
 export async function adminOverrideTaskReferralImpl(
   adminId: string,
   signupId: string,
-  action: "approve" | "reject",
+  action: "approve" | "reject" | "reverse",
   reason: string,
-): Promise<void> {
+): Promise<{ result: string }> {
   const { data: admin } = await supabaseAdmin
     .from("profiles")
     .select("id")
@@ -3232,35 +3218,17 @@ export async function adminOverrideTaskReferralImpl(
     throw new Error("Admin not found");
   }
 
-  const { data: signup } = await supabaseAdmin
-    .from("task_referral_signups")
-    .select("*")
-    .eq("id", signupId)
-    .single();
-
-  if (!signup) {
-    throw new Error("Signup not found");
-  }
-
-  if (action === "approve") {
-    // Mark as eligible for payment
-    await supabaseAdmin
-      .from("task_referral_signups")
-      .update({ admin_override: true, admin_override_reason: reason })
-      .eq("id", signupId);
-  } else {
-    // Mark as rejected
-    await supabaseAdmin
-      .from("task_referral_signups")
-      .update({ status: "rejected", admin_override: true, admin_override_reason: reason })
-      .eq("id", signupId);
-  }
-
-  // Log the action
-  await supabaseAdmin.from("task_referral_audit").insert({
-    admin_id: adminId,
-    action: `manual_${action}`,
-    signup_id: signupId,
-    details: { reason },
+  // Call the RPC function
+  const { data: result, error } = await supabaseAdmin.rpc("admin_task_referral_action", {
+    p_admin_id: adminId,
+    p_signup_id: signupId,
+    p_action: action,
+    p_reason: reason,
   });
+
+  if (error) {
+    throw new Error(`Admin action failed: ${error.message}`);
+  }
+
+  return { result: result || "unknown" };
 }
