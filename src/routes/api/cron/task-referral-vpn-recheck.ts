@@ -9,7 +9,7 @@ import { createFileRoute } from "@tanstack/react-router";
  * 3. Calls set_task_referral_vpn(signup_id, new_status) to update status
  * 4. Calls retry_task_referral_payments() to process any newly qualified signups
  *
- * Schedule: Every 6 hours (0 star/6 star star star)
+ * Schedule: Every 6 hours (0 star/6 star star star format in vercel.json)
  * Auth: Authorization: Bearer must equal OFFER_FEED_CRON_SECRET (same as other crons)
  *
  * Manual trigger: /api/cron/task-referral-vpn-recheck?secret=YOUR_SECRET
@@ -47,7 +47,7 @@ async function handle(request: Request) {
     // 1. Find signups with pending or failed VPN checks
     const { data: signups, error: fetchError } = await supabaseAdmin
       .from("task_referral_signups")
-      .select("id, signup_ip, vpn_status")
+      .select("id, signup_ip")
       .in("vpn_status", ["pending", "check_failed"])
       .in("status", ["joined", "qualified"]) // Only recheck active signups
       .limit(100);
