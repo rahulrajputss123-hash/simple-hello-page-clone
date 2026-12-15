@@ -9,8 +9,8 @@ import { createFileRoute } from "@tanstack/react-router";
  * 3. Calls set_task_referral_vpn(signup_id, new_status) to update status
  * 4. Calls retry_task_referral_payments() to process any newly qualified signups
  *
- * Schedule: Every 6 hours (cron: 0 star-slash-6 star star star)
- * Auth: Authorization: Bearer must equal TASK_REFERRAL_CRON_SECRET
+ * Schedule: Every 6 hours (0 star/6 star star star)
+ * Auth: Authorization: Bearer must equal OFFER_FEED_CRON_SECRET (same as other crons)
  *
  * Manual trigger: /api/cron/task-referral-vpn-recheck?secret=YOUR_SECRET
  */
@@ -24,7 +24,7 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 function isAuthorized(request: Request): boolean {
-  const secret = process.env["TASK_REFERRAL_CRON_SECRET"];
+  const secret = process.env["OFFER_FEED_CRON_SECRET"];
   if (!secret) return false;
   const url = new URL(request.url);
   const provided =
