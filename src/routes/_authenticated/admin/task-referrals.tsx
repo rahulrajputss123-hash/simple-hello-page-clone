@@ -139,9 +139,9 @@ function TaskReferralsAdmin() {
       if (error) throw error;
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["admin-task-referral-signups"] });
-      toast.success("Action completed successfully");
+      toast.success(`Action completed: ${result || "success"}`);
     },
     onError: (error) => {
       toast.error(`Action failed: ${error.message}`);
@@ -357,6 +357,15 @@ function TaskReferralsAdmin() {
                       </div>
                     </div>
 
+                    {/* Warning for unlimited spending */}
+                    {config.enabled && !config.max_friends_per_user && !config.total_budget_usd && (
+                      <div className="mt-3 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
+                        <p className="text-sm text-yellow-800 dark:text-yellow-200 font-medium">
+                          ⚠️ Warning: No per-user limit and no budget cap set. This task can spend unlimited funds.
+                        </p>
+                      </div>
+                    )}
+
                     {config.task_type === "tier1" && config.eligible_countries.length > 0 && (
                       <div className="mt-3 pt-3 border-t">
                         <div className="text-xs text-muted-foreground mb-1">Eligible Countries:</div>
@@ -369,6 +378,67 @@ function TaskReferralsAdmin() {
             ))}
           </div>
         )}
+      </div>
+
+      {/* Counts for Referral Toggles */}
+      <div className="space-y-4">
+        <h2 className="text-xl font-semibold">Task Eligibility Overrides</h2>
+        <div className="surface-card p-5">
+          <h3 className="font-semibold mb-3">Offer Tasks (counts_for_referral)</h3>
+          <p className="text-sm text-muted-foreground mb-4">
+            Control which offer tasks count for task referrals. By default, games and multi-step offers are excluded.
+          </p>
+          <div className="space-y-3">
+            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
+              <div className="flex-1">
+                <div className="font-medium text-sm">Auto (null)</div>
+                <div className="text-xs text-muted-foreground">Exclude games & multi-step offers automatically</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
+              <div className="flex-1">
+                <div className="font-medium text-sm">Yes (true)</div>
+                <div className="text-xs text-muted-foreground">Always count this offer task</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
+              <div className="flex-1">
+                <div className="font-medium text-sm">No (false)</div>
+                <div className="text-xs text-muted-foreground">Never count this offer task</div>
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground mt-3">
+            💡 Set per offer task in the offer_tasks table: counts_for_referral column (null / true / false)
+          </p>
+        </div>
+
+        <div className="surface-card p-5">
+          <h3 className="font-semibold mb-3">Special Tasks (tasks.counts_for_referral)</h3>
+          <p className="text-sm text-muted-foreground mb-4">
+            Control which special tasks count for task referrals. Not available for referral_* and offer_completion task types.
+          </p>
+          <div className="space-y-3">
+            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
+              <div className="flex-1">
+                <div className="font-medium text-sm">Enabled (true)</div>
+                <div className="text-xs text-muted-foreground">This special task counts for referrals</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
+              <div className="flex-1">
+                <div className="font-medium text-sm">Disabled (false, default)</div>
+                <div className="text-xs text-muted-foreground">This special task does not count</div>
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground mt-3">
+            💡 Set per special task in the tasks table: counts_for_referral column (true / false). Default: false.
+          </p>
+          <p className="text-xs text-yellow-600 dark:text-yellow-400 mt-2">
+            ⚠️ Not allowed for task types: referral_*, offer_completion
+          </p>
+        </div>
       </div>
 
       {/* Signup Log */}
