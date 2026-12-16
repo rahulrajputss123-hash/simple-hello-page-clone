@@ -3232,3 +3232,122 @@ export async function adminOverrideTaskReferralImpl(
 
   return { result: result || "unknown" };
 }
+
+/**
+ * List special tasks (public.tasks) with counts_for_referral field
+ */
+export async function adminListSpecialTasksImpl(adminId: string) {
+  await assertAdmin(supabaseAdmin, adminId);
+
+  const { data, error } = await supabaseAdmin
+    .from("tasks")
+    .select("id, task_type, title, reward_usd, per_user_limit, counts_for_referral")
+    .order("task_type");
+
+  if (error) throw new Error(`Failed to list special tasks: ${error.message}`);
+  return data || [];
+}
+
+/**
+ * Update counts_for_referral for a special task
+ */
+export async function adminUpdateSpecialTaskCountsImpl(
+  adminId: string,
+  taskId: string,
+  countsForReferral: boolean,
+) {
+  await assertAdmin(supabaseAdmin, adminId);
+
+  const { data: task } = await supabaseAdmin
+    .from("tasks")
+    .select("task_type")
+    .eq("id", taskId)
+    .single();
+
+  if (!task) throw new Error("Task not found");
+
+  // Disallow for referral_* and offer_completion types
+  if (task.task_type.startsWith("referral_") || task.task_type === "offer_completion") {
+    throw new Error("Cannot enable counts_for_referral for referral_* or offer_completion task types");
+  }
+
+  const { error } = await supabaseAdmin
+    .from("tasks")
+    .update({ counts_for_referral: countsForReferral })
+    .eq("id", taskId);
+
+  if (error) throw new Error(`Failed to update task: ${error.message}`);
+
+  // Audit log
+  await supabaseAdmin.from("task_referral_audit").insert({
+    admin_id: adminId,
+    action: "update_special_task_counts",
+    details: { task_id: taskId, counts_for_referral: countsForReferral },
+  });
+
+  return { success: true };
+}
+
+/**
+ * List offer tasks with counts_for_referral field and computed eligibility
+ */
+export async function adminListOfferTasksImpl(adminId: string) {
+  await assertAdmin(supabaseAdmin, adminId);
+
+  const { data, error } = await supabaseAdmin
+    .from("offer_tasks")
+    .select(`
+      id,
+      offer_id,
+      title_override,
+      reward_usd,
+      counts_for_referral,
+      offers!inner(title)
+    `)
+    .order("created_at", { ascending: false });
+
+  if (error) throw new Error(`Failed to list offer tasks: ${error.message}`);
+
+  // For each offer task, compute whether Auto would count it
+  const tasksWithCounts = await Promise.all(
+    (data || []).map(async (task) => {
+      const { data: autoCount } = await supabaseAdmin.rpc("task_referral_offer_task_counts", {
+        p_offer_task_id: task.id,
+      });
+
+      return {
+        ...task,
+        auto_counts: autoCount ?? false,
+      };
+    }),
+  );
+
+  return tasksWithCounts;
+}
+
+/**
+ * Update counts_for_referral for an offer task
+ */
+export async function adminUpdateOfferTaskCountsImpl(
+  adminId: string,
+  offerTaskId: string,
+  countsForReferral: boolean | null, // null = Auto, true = Count, false = Don't count
+) {
+  await assertAdmin(supabaseAdmin, adminId);
+
+  const { error } = await supabaseAdmin
+    .from("offer_tasks")
+    .update({ counts_for_referral: countsForReferral })
+    .eq("id", offerTaskId);
+
+  if (error) throw new Error(`Failed to update offer task: ${error.message}`);
+
+  // Audit log
+  await supabaseAdmin.from("task_referral_audit").insert({
+    admin_id: adminId,
+    action: "update_offer_task_counts",
+    details: { offer_task_id: offerTaskId, counts_for_referral: countsForReferral },
+  });
+
+  return { success: true };
+}

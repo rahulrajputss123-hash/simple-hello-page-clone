@@ -831,3 +831,51 @@ export const adminOverrideTaskReferral = createServerFn({ method: "POST" })
     await requireRole(context.userId, ["admin"]);
     return adminOverrideTaskReferralImpl(context.userId, data.signupId, data.action, data.reason);
   }));
+
+export const adminListSpecialTasks = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(withServerTiming("adminListSpecialTasks", async ({ context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminListSpecialTasksImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminListSpecialTasksImpl(context.userId);
+  }));
+
+export const adminUpdateSpecialTaskCounts = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      taskId: z.string().uuid(),
+      countsForReferral: z.boolean(),
+    }).parse(input),
+  )
+  .handler(withServerTiming("adminUpdateSpecialTaskCounts", async ({ data, context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminUpdateSpecialTaskCountsImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminUpdateSpecialTaskCountsImpl(context.userId, data.taskId, data.countsForReferral);
+  }));
+
+export const adminListOfferTasks = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(withServerTiming("adminListOfferTasks", async ({ context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminListOfferTasksImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminListOfferTasksImpl(context.userId);
+  }));
+
+export const adminUpdateOfferTaskCounts = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      offerTaskId: z.string().uuid(),
+      countsForReferral: z.boolean().nullable(),
+    }).parse(input),
+  )
+  .handler(withServerTiming("adminUpdateOfferTaskCounts", async ({ data, context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminUpdateOfferTaskCountsImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminUpdateOfferTaskCountsImpl(context.userId, data.offerTaskId, data.countsForReferral);
+  }));

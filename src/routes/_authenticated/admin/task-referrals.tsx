@@ -5,6 +5,12 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { useState } from "react";
 import { toast } from "sonner";
 import { formatMoney } from "@/lib/coinquest";
+import {
+  adminListSpecialTasks,
+  adminUpdateSpecialTaskCounts,
+  adminListOfferTasks,
+  adminUpdateOfferTaskCounts,
+} from "@/lib/coinquest.functions";
 import { 
   Settings, 
   Users, 
@@ -13,7 +19,8 @@ import {
   Clock, 
   Search,
   Save,
-  RotateCcw
+  RotateCcw,
+  AlertTriangle
 } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/admin/task-referrals")({
@@ -380,66 +387,17 @@ function TaskReferralsAdmin() {
         )}
       </div>
 
-      {/* Counts for Referral Toggles */}
-      <div className="space-y-4">
-        <h2 className="text-xl font-semibold">Task Eligibility Overrides</h2>
-        <div className="surface-card p-5">
-          <h3 className="font-semibold mb-3">Offer Tasks (counts_for_referral)</h3>
-          <p className="text-sm text-muted-foreground mb-4">
-            Control which offer tasks count for task referrals. By default, games and multi-step offers are excluded.
-          </p>
-          <div className="space-y-3">
-            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
-              <div className="flex-1">
-                <div className="font-medium text-sm">Auto (null)</div>
-                <div className="text-xs text-muted-foreground">Exclude games & multi-step offers automatically</div>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
-              <div className="flex-1">
-                <div className="font-medium text-sm">Yes (true)</div>
-                <div className="text-xs text-muted-foreground">Always count this offer task</div>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
-              <div className="flex-1">
-                <div className="font-medium text-sm">No (false)</div>
-                <div className="text-xs text-muted-foreground">Never count this offer task</div>
-              </div>
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground mt-3">
-            💡 Set per offer task in the offer_tasks table: counts_for_referral column (null / true / false)
-          </p>
-        </div>
+      {/* Special Tasks Controls */}
+      <SpecialTasksSection />
 
-        <div className="surface-card p-5">
-          <h3 className="font-semibold mb-3">Special Tasks (tasks.counts_for_referral)</h3>
-          <p className="text-sm text-muted-foreground mb-4">
-            Control which special tasks count for task referrals. Not available for referral_* and offer_completion task types.
-          </p>
-          <div className="space-y-3">
-            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
-              <div className="flex-1">
-                <div className="font-medium text-sm">Enabled (true)</div>
-                <div className="text-xs text-muted-foreground">This special task counts for referrals</div>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 p-3 bg-muted/30 rounded-lg">
-              <div className="flex-1">
-                <div className="font-medium text-sm">Disabled (false, default)</div>
-                <div className="text-xs text-muted-foreground">This special task does not count</div>
-              </div>
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground mt-3">
-            💡 Set per special task in the tasks table: counts_for_referral column (true / false). Default: false.
-          </p>
-          <p className="text-xs text-yellow-600 dark:text-yellow-400 mt-2">
-            ⚠️ Not allowed for task types: referral_*, offer_completion
-          </p>
-        </div>
-      </div>
+      {/* Offer Tasks Controls */}
+      <OfferTasksSection />
+
+      {/* Special Tasks Controls */}
+      <SpecialTasksSection />
+
+      {/* Offer Tasks Controls */}
+      <OfferTasksSection />
 
       {/* Signup Log */}
       <div className="space-y-4">
@@ -610,6 +568,262 @@ function TaskReferralsAdmin() {
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+
+// Special Tasks Section Component
+function SpecialTasksSection() {
+  const queryClient = useQueryClient();
+
+  const { data: tasks, isLoading } = useQuery({
+    queryKey: ["admin-special-tasks"],
+    queryFn: async () => {
+      const result = await adminListSpecialTasks();
+      return result;
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ taskId, countsForReferral }: { taskId: string; countsForReferral: boolean }) => {
+      return adminUpdateSpecialTaskCounts({ data: { taskId, countsForReferral } });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-special-tasks"] });
+      toast.success("Special task updated successfully");
+    },
+    onError: (error: Error) => {
+      toast.error(`Failed to update: ${error.message}`);
+    },
+  });
+
+  const handleToggle = (taskId: string, currentValue: boolean) => {
+    updateMutation.mutate({ taskId, countsForReferral: !currentValue });
+  };
+
+  if (isLoading) {
+    return (
+      <div className="space-y-4">
+        <h2 className="text-xl font-semibold">Special Tasks (counts_for_referral)</h2>
+        <div className="surface-card p-8 text-center text-muted-foreground">
+          Loading special tasks...
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <h2 className="text-xl font-semibold">Special Tasks (counts_for_referral)</h2>
+      <div className="surface-card p-5">
+        <div className="mb-4">
+          <p className="text-sm text-muted-foreground mb-2">
+            Control which special tasks count toward task referrals. Toggle on to allow completion of this task to qualify referrals.
+          </p>
+          <p className="text-xs text-yellow-600 dark:text-yellow-400">
+            ⚠️ Switch disabled for task types: referral_* and offer_completion
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          {!tasks || tasks.length === 0 ? (
+            <div className="text-center text-muted-foreground py-4">No special tasks found</div>
+          ) : (
+            tasks.map((task: any) => {
+              const isDisabled = task.task_type.startsWith("referral_") || task.task_type === "offer_completion";
+              const hasNoLimit = !task.per_user_limit;
+
+              return (
+                <div
+                  key={task.id}
+                  className={`flex items-center justify-between p-4 border rounded-lg ${
+                    isDisabled ? "bg-muted/50 opacity-60" : "hover:bg-muted/30"
+                  }`}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <div className="font-medium truncate">{task.title}</div>
+                      <span className="text-xs font-mono text-muted-foreground">({task.task_type})</span>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs text-muted-foreground">
+                      <span>Reward: ${formatMoney(task.reward_usd)}</span>
+                      {hasNoLimit && (
+                        <span className="flex items-center gap-1 text-yellow-600 dark:text-yellow-400">
+                          <AlertTriangle className="h-3 w-3" />
+                          No per-user limit
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={task.counts_for_referral}
+                        disabled={isDisabled || updateMutation.isPending}
+                        onChange={() => handleToggle(task.id, task.counts_for_referral)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-primary/20 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary peer-disabled:opacity-50 peer-disabled:cursor-not-allowed"></div>
+                    </label>
+                    <span className="text-xs font-medium min-w-[40px]">
+                      {task.counts_for_referral ? "YES" : "NO"}
+                    </span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {tasks && tasks.some((t: any) => t.counts_for_referral && !t.per_user_limit) && (
+          <div className="mt-4 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
+            <p className="text-sm text-yellow-800 dark:text-yellow-200 font-medium">
+              ⚠️ Warning: Some enabled tasks have no per-user limit. Users could repeatedly refer friends who complete these tasks.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Offer Tasks Section Component
+function OfferTasksSection() {
+  const queryClient = useQueryClient();
+  const [searchTerm, setSearchTerm] = useState("");
+
+  const { data: tasks, isLoading } = useQuery({
+    queryKey: ["admin-offer-tasks"],
+    queryFn: async () => {
+      const result = await adminListOfferTasks();
+      return result;
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ offerTaskId, countsForReferral }: { offerTaskId: string; countsForReferral: boolean | null }) => {
+      return adminUpdateOfferTaskCounts({ data: { offerTaskId, countsForReferral } });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-offer-tasks"] });
+      toast.success("Offer task updated successfully");
+    },
+    onError: (error: Error) => {
+      toast.error(`Failed to update: ${error.message}`);
+    },
+  });
+
+  const handleChange = (offerTaskId: string, value: "auto" | "count" | "dont_count") => {
+    const countsForReferral = value === "auto" ? null : value === "count" ? true : false;
+    updateMutation.mutate({ offerTaskId, countsForReferral });
+  };
+
+  const filteredTasks = tasks?.filter((task: any) => {
+    if (!searchTerm) return true;
+    const searchLower = searchTerm.toLowerCase();
+    return (
+      task.title_override?.toLowerCase().includes(searchLower) ||
+      task.offers?.title?.toLowerCase().includes(searchLower)
+    );
+  }) || [];
+
+  if (isLoading) {
+    return (
+      <div className="space-y-4">
+        <h2 className="text-xl font-semibold">Offer Tasks (counts_for_referral)</h2>
+        <div className="surface-card p-8 text-center text-muted-foreground">
+          Loading offer tasks...
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <h2 className="text-xl font-semibold">Offer Tasks (counts_for_referral)</h2>
+      <div className="surface-card p-5">
+        <div className="mb-4">
+          <p className="text-sm text-muted-foreground mb-3">
+            Control which offer tasks count toward task referrals. Auto mode excludes games and multi-step offers automatically.
+          </p>
+
+          <div className="flex gap-2 mb-4">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search offer tasks..."
+                className="w-full pl-10 pr-3 py-2 border rounded-lg text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 text-xs mb-4">
+            <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded border border-blue-200 dark:border-blue-800">
+              <div className="font-semibold mb-1">Auto (null)</div>
+              <div className="text-muted-foreground">Excludes games & multi-step</div>
+            </div>
+            <div className="p-2 bg-green-50 dark:bg-green-900/20 rounded border border-green-200 dark:border-green-800">
+              <div className="font-semibold mb-1">Count (true)</div>
+              <div className="text-muted-foreground">Always counts</div>
+            </div>
+            <div className="p-2 bg-red-50 dark:bg-red-900/20 rounded border border-red-200 dark:border-red-800">
+              <div className="font-semibold mb-1">Don't Count (false)</div>
+              <div className="text-muted-foreground">Never counts</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-2 max-h-[500px] overflow-y-auto">
+          {filteredTasks.length === 0 ? (
+            <div className="text-center text-muted-foreground py-8">
+              {searchTerm ? "No matching offer tasks found" : "No offer tasks found"}
+            </div>
+          ) : (
+            filteredTasks.map((task: any) => {
+              const displayTitle = task.title_override || task.offers?.title || "Untitled Offer";
+              const currentValue = task.counts_for_referral === null ? "auto" : task.counts_for_referral ? "count" : "dont_count";
+
+              return (
+                <div
+                  key={task.id}
+                  className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30"
+                >
+                  <div className="flex-1 min-w-0 mr-4">
+                    <div className="font-medium text-sm truncate mb-1">{displayTitle}</div>
+                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                      <span>Reward: ${formatMoney(task.reward_usd)}</span>
+                      <span className={`${task.auto_counts ? "text-green-600" : "text-gray-500"}`}>
+                        Auto: {task.auto_counts ? "✓ Counts" : "✗ Excluded"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={currentValue}
+                      onChange={(e) => handleChange(task.id, e.target.value as any)}
+                      disabled={updateMutation.isPending}
+                      className="text-sm px-3 py-1.5 border rounded-lg bg-background"
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="count">Count</option>
+                      <option value="dont_count">Don't Count</option>
+                    </select>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="mt-4 text-xs text-muted-foreground">
+          Showing {filteredTasks.length} of {tasks?.length || 0} offer tasks
+        </div>
       </div>
     </div>
   );
