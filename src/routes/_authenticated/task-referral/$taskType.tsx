@@ -34,6 +34,7 @@ const TASK_CONFIG = {
 function TaskReferralDetail() {
   const { taskType } = Route.useParams();
   const [copied, setCopied] = useState(false);
+  const [referralLink, setReferralLink] = useState<string | null>(null);
   const generateLink = useServerFn(generateTaskReferralLink);
   const getStats = useServerFn(getTaskReferralStats);
   const getFriends = useServerFn(getTaskReferralFriends);
@@ -65,12 +66,22 @@ function TaskReferralDetail() {
     queryFn: async () => getFriends(),
   });
 
+  // Generate and store the referral link on mount
+  useQuery({
+    queryKey: ["task-referral-link", taskType],
+    queryFn: async () => {
+      const link = await generateLink({ data: { taskType: taskType as "tier1" | "all_countries" } });
+      setReferralLink(link);
+      return link;
+    },
+  });
+
   const currentStats = stats?.[taskType as keyof typeof stats];
   const reward = dbConfig?.reward_usd ?? config.defaultReward;
 
   const handleCopyLink = async () => {
     try {
-      const link = await generateLink({ data: { taskType: taskType as "tier1" | "all_countries" } });
+      const link = referralLink || await generateLink({ data: { taskType: taskType as "tier1" | "all_countries" } });
       await navigator.clipboard.writeText(link);
       setCopied(true);
       toast.success("Link copied to clipboard!");
@@ -136,7 +147,7 @@ function TaskReferralDetail() {
           className="w-full flex items-center justify-between p-3 bg-accent rounded-lg hover:bg-accent/80 transition-colors"
         >
           <span className="text-sm font-mono truncate">
-            {`${process.env.VITE_SITE_URL || "https://cashgpt.in"}?tref=${taskType === "tier1" ? "T1" : "AC"}-...`}
+            {referralLink || "Loading..."}
           </span>
           {copied ? (
             <Check className="h-5 w-5 text-green-500 shrink-0" />
