@@ -3241,7 +3241,7 @@ export async function adminListSpecialTasksImpl(adminId: string) {
 
   const { data, error } = await supabaseAdmin
     .from("tasks")
-    .select("id, task_type, title, reward_usd, per_user_limit, counts_for_referral")
+    .select("id, task_type, title, reward, counts_for_referral")
     .order("task_type");
 
   if (error) throw new Error(`Failed to list special tasks: ${error.message}`);
@@ -3300,7 +3300,7 @@ export async function adminListOfferTasksImpl(adminId: string) {
       id,
       offer_id,
       title_override,
-      reward_usd,
+      reward_amount,
       counts_for_referral,
       offers!inner(title)
     `)

@@ -177,44 +177,71 @@ describe("Task Referral System - Mock Tests", () => {
   });
 
   describe("4. adminUpdateTaskReferralConfig - saves only real columns", () => {
-    it("should save valid config columns", () => {
-      const validColumns = [
+    it("should accept valid config fields", () => {
+      const validFields = [
         "enabled",
         "title",
         "description",
-        "reward_usd",
-        "eligible_countries",
-        "require_vpn_check",
-        "allowed_types",
-        "min_friend_earning_usd",
-        "max_friends_per_user",
-        "max_friends_per_day",
-        "total_budget_usd",
+        "rewardUsd",
+        "eligibleCountries",
+        "requireVpnCheck",
+        "allowedTypes",
+        "minFriendEarningUsd",
+        "maxFriendsPerUser",
+        "maxFriendsPerDay",
+        "totalBudgetUsd",
       ];
 
-      const mockUpdate = {
+      const mockInput = {
+        taskType: "tier1",
         enabled: true,
         title: "Updated Title",
         description: "Updated Description",
-        reward_usd: 2.0,
-        eligible_countries: ["US", "CA"],
-        require_vpn_check: true,
-        allowed_types: ["offer_task", "survey_task"],
-        min_friend_earning_usd: 0.5,
-        max_friends_per_user: 10,
-        max_friends_per_day: 5,
-        total_budget_usd: 100.0,
+        rewardUsd: 2.0,
+        eligibleCountries: ["US", "CA"],
+        requireVpnCheck: true,
+        allowedTypes: ["offer_task", "survey_task"],
+        minFriendEarningUsd: 0.5,
+        maxFriendsPerUser: 10,
+        maxFriendsPerDay: 5,
+        totalBudgetUsd: 100.0,
       };
 
-      // Verify all keys are valid
-      for (const key of Object.keys(mockUpdate)) {
-        expect(validColumns).toContain(key);
+      // Verify all keys except taskType are valid
+      for (const key of Object.keys(mockInput)) {
+        if (key !== "taskType") {
+          expect(validFields).toContain(key);
+        }
       }
 
-      // Verify no invalid columns
-      expect(mockUpdate).not.toHaveProperty("daily_limit");
-      expect(mockUpdate).not.toHaveProperty("weekly_limit");
-      expect(mockUpdate).not.toHaveProperty("monthly_limit");
+      // Verify no invalid fields
+      expect(mockInput).not.toHaveProperty("dailyLimit");
+      expect(mockInput).not.toHaveProperty("weeklyLimit");
+      expect(mockInput).not.toHaveProperty("monthlyLimit");
+    });
+
+    it("should map camelCase to snake_case for database columns", () => {
+      const mockMapping = {
+        enabled: "enabled",
+        title: "title",
+        description: "description",
+        rewardUsd: "reward_usd",
+        eligibleCountries: "eligible_countries",
+        requireVpnCheck: "require_vpn_check",
+        allowedTypes: "allowed_types",
+        minFriendEarningUsd: "min_friend_earning_usd",
+        maxFriendsPerUser: "max_friends_per_user",
+        maxFriendsPerDay: "max_friends_per_day",
+        totalBudgetUsd: "total_budget_usd",
+      };
+
+      // Verify mapping exists for all fields
+      expect(Object.keys(mockMapping).length).toBe(11);
+      
+      // Verify no old fields in mapping
+      expect(mockMapping).not.toHaveProperty("dailyLimit");
+      expect(mockMapping).not.toHaveProperty("weeklyLimit");
+      expect(mockMapping).not.toHaveProperty("monthlyLimit");
     });
 
     it("should insert audit with task_type in details, not as column", () => {

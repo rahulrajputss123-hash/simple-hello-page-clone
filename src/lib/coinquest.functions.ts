@@ -778,10 +778,16 @@ export const adminUpdateTaskReferralConfig = createServerFn({ method: "POST" })
     z.object({
       taskType: z.enum(["tier1", "all_countries"]),
       enabled: z.boolean().optional(),
+      title: z.string().min(1).max(100).optional(),
+      description: z.string().max(500).optional(),
       rewardUsd: z.number().positive().max(100).optional(),
-      dailyLimit: z.number().int().positive().nullable().optional(),
-      weeklyLimit: z.number().int().positive().nullable().optional(),
-      monthlyLimit: z.number().int().positive().nullable().optional(),
+      eligibleCountries: z.array(z.string().length(2).toUpperCase()).optional(),
+      requireVpnCheck: z.boolean().optional(),
+      allowedTypes: z.array(z.enum(["offer_task", "survey_task", "microtask", "quest", "special_task"])).optional(),
+      minFriendEarningUsd: z.number().nonnegative().max(100).optional(),
+      maxFriendsPerUser: z.number().int().positive().nullable().optional(),
+      maxFriendsPerDay: z.number().int().positive().nullable().optional(),
+      totalBudgetUsd: z.number().positive().nullable().optional(),
     }).parse(input),
   )
   .handler(withServerTiming("adminUpdateTaskReferralConfig", async ({ data, context }) => {
@@ -792,10 +798,16 @@ export const adminUpdateTaskReferralConfig = createServerFn({ method: "POST" })
     const { taskType, ...updates } = data;
     const mappedUpdates: any = {};
     if (updates.enabled !== undefined) mappedUpdates.enabled = updates.enabled;
+    if (updates.title !== undefined) mappedUpdates.title = updates.title;
+    if (updates.description !== undefined) mappedUpdates.description = updates.description;
     if (updates.rewardUsd !== undefined) mappedUpdates.reward_usd = updates.rewardUsd;
-    if (updates.dailyLimit !== undefined) mappedUpdates.daily_limit = updates.dailyLimit;
-    if (updates.weeklyLimit !== undefined) mappedUpdates.weekly_limit = updates.weeklyLimit;
-    if (updates.monthlyLimit !== undefined) mappedUpdates.monthly_limit = updates.monthlyLimit;
+    if (updates.eligibleCountries !== undefined) mappedUpdates.eligible_countries = updates.eligibleCountries;
+    if (updates.requireVpnCheck !== undefined) mappedUpdates.require_vpn_check = updates.requireVpnCheck;
+    if (updates.allowedTypes !== undefined) mappedUpdates.allowed_types = updates.allowedTypes;
+    if (updates.minFriendEarningUsd !== undefined) mappedUpdates.min_friend_earning_usd = updates.minFriendEarningUsd;
+    if (updates.maxFriendsPerUser !== undefined) mappedUpdates.max_friends_per_user = updates.maxFriendsPerUser;
+    if (updates.maxFriendsPerDay !== undefined) mappedUpdates.max_friends_per_day = updates.maxFriendsPerDay;
+    if (updates.totalBudgetUsd !== undefined) mappedUpdates.total_budget_usd = updates.totalBudgetUsd;
     
     return adminUpdateTaskReferralConfigImpl(context.userId, taskType, mappedUpdates);
   }));

@@ -633,7 +633,6 @@ function SpecialTasksSection() {
           ) : (
             tasks.map((task: any) => {
               const isDisabled = task.task_type.startsWith("referral_") || task.task_type === "offer_completion";
-              const hasNoLimit = !task.per_user_limit;
 
               return (
                 <div
@@ -648,13 +647,7 @@ function SpecialTasksSection() {
                       <span className="text-xs font-mono text-muted-foreground">({task.task_type})</span>
                     </div>
                     <div className="flex items-center gap-4 text-xs text-muted-foreground">
-                      <span>Reward: ${formatMoney(task.reward_usd)}</span>
-                      {hasNoLimit && (
-                        <span className="flex items-center gap-1 text-yellow-600 dark:text-yellow-400">
-                          <AlertTriangle className="h-3 w-3" />
-                          No per-user limit
-                        </span>
-                      )}
+                      <span>Reward: ${formatMoney(task.reward)}</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
@@ -677,14 +670,6 @@ function SpecialTasksSection() {
             })
           )}
         </div>
-
-        {tasks && tasks.some((t: any) => t.counts_for_referral && !t.per_user_limit) && (
-          <div className="mt-4 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
-            <p className="text-sm text-yellow-800 dark:text-yellow-200 font-medium">
-              ⚠️ Warning: Some enabled tasks have no per-user limit. Users could repeatedly refer friends who complete these tasks.
-            </p>
-          </div>
-        )}
       </div>
     </div>
   );
@@ -797,7 +782,7 @@ function OfferTasksSection() {
                   <div className="flex-1 min-w-0 mr-4">
                     <div className="font-medium text-sm truncate mb-1">{displayTitle}</div>
                     <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                      <span>Reward: ${formatMoney(task.reward_usd)}</span>
+                      <span>Reward: ${formatMoney(task.reward_amount)}</span>
                       <span className={`${task.auto_counts ? "text-green-600" : "text-gray-500"}`}>
                         Auto: {task.auto_counts ? "✓ Counts" : "✗ Excluded"}
                       </span>
