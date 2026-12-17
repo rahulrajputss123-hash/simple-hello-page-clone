@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Star,
   FileText,
+  Users,
 } from "lucide-react";
 import {
   memo,
@@ -27,6 +28,8 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
+import { TaskReferralCard } from "@/components/TaskReferralCard";
+import { supabase } from "@/integrations/supabase/client";
 
 import { AppBottomSheet } from "@/components/AppBottomSheet";
 import { AppShell } from "@/components/AppShell";
@@ -487,6 +490,20 @@ function MicrotasksPage() {
     staleTime: 60_000,
   });
 
+  // Fetch task referral configs
+  const taskReferralConfigs = useQuery({
+    queryKey: ["task-referral-configs"],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("task_referral_config")
+        .select("*")
+        .eq("enabled", true)
+        .order("task_type");
+      return data || [];
+    },
+    staleTime: 60_000,
+  });
+
   const listRef = useRef<HTMLOListElement>(null);
   const isFirstMountRef = useRef(true); // Track first mount for stagger animation
   const [sort, setSort] = useState<Sort>("all");
@@ -820,6 +837,33 @@ function MicrotasksPage() {
               ))}
             </div>
           )}
+        </>
+      )}
+
+      {/* Task Referral Section */}
+      {taskReferralConfigs.data && taskReferralConfigs.data.length > 0 && (
+        <>
+          <div className="mt-5">
+            <SectionHeading
+              variant="ribbon"
+              icon={Users}
+              iconSrc="/icons/icon-referrals.webp"
+              title="Task Referrals"
+              subtitle="Invite friends and earn when they complete their first task"
+            />
+          </div>
+          <div className="mt-3 space-y-3">
+            {taskReferralConfigs.data.map((config: any) => (
+              <TaskReferralCard
+                key={config.task_type}
+                taskType={config.task_type}
+                reward={config.reward_usd}
+                title={config.title}
+                description={config.description}
+                flag={config.task_type === "tier1" ? "🌟" : "🌍"}
+              />
+            ))}
+          </div>
         </>
       )}
 

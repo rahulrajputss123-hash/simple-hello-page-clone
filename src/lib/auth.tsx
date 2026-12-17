@@ -65,8 +65,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         typeof window !== "undefined"
           ? (safeStorage.getItem("coinquest.ref") ?? undefined)
           : undefined;
+      const taskReferralCode =
+        typeof window !== "undefined"
+          ? (safeStorage.getItem("coinquest.tref") ?? undefined)
+          : undefined;
+      
       return (await ensureProfile({
-        data: { deviceId: getDeviceId(), ...(referralCode ? { referralCode } : {}) },
+        data: { 
+          deviceId: getDeviceId(), 
+          ...(referralCode ? { referralCode } : {}),
+          ...(taskReferralCode ? { taskReferralCode } : {}),
+        },
       })) as Profile;
     },
   });

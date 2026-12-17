@@ -3,6 +3,7 @@
  * 
  * Logs server function requests to automation_logs for CPU analysis.
  * Logs all requests over 2000ms, plus a 1% sample of others.
+ * Also logs slow functions (>500ms) to console with CPU time.
  * 
  * Usage: Wrap handler with withServerTiming
  * Example:
@@ -25,6 +26,7 @@ export function withServerTiming<T extends HandlerFn>(
 ): T {
   return (async (args: any) => {
     const startTime = Date.now();
+    const startCpu = process.cpuUsage();
     let statusCode = 200;
     let errorMessage: string | null = null;
 
@@ -38,9 +40,16 @@ export function withServerTiming<T extends HandlerFn>(
       throw error;
     } finally {
       const duration = Date.now() - startTime;
+      const cpuDelta = process.cpuUsage(startCpu);
+      const cpuMs = (cpuDelta.user + cpuDelta.system) / 1000; // Convert microseconds to milliseconds
       const userId = args?.context?.userId || null;
 
-      // Log only requests over 2000ms (no random sampling)
+      // Log to console if over 500ms wall time
+      if (duration > 500) {
+        console.log(`[slow-fn] name=${fnName} ms=${duration} cpuMs=${cpuMs.toFixed(2)}`);
+      }
+
+      // Log only requests over 2000ms to database (no random sampling)
       if (duration > 2000) {
         // Fire and forget - don't await, just log errors
         (async () => {
@@ -56,6 +65,7 @@ export function withServerTiming<T extends HandlerFn>(
               context: {
                 fn_name: fnName,
                 wall_ms: duration,
+                cpu_ms: cpuMs,
                 user_id_prefix: userIdPrefix,
                 status_code: statusCode,
                 error: errorMessage,
