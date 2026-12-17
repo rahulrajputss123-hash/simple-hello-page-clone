@@ -3171,7 +3171,7 @@ export async function adminListTaskReferralSignupsImpl(
       created_at,
       qualified_at,
       paid_at,
-      friend:profiles!task_referral_signups_friend_id_fkey(username)
+      friend:profiles!task_referral_signups_friend_id_fkey(name)
     `)
     .order("created_at", { ascending: false })
     .limit(filters.limit || 100);
@@ -3184,18 +3184,24 @@ export async function adminListTaskReferralSignupsImpl(
     query = query.eq("status", filters.status);
   }
 
-  if (filters.search) {
-    query = query.or(`referral_code.ilike.%${filters.search}%`);
-  }
-
   const { data, error } = await query;
   if (error) throw new Error(`Failed to list signups: ${error.message}`);
 
-  return (data || []).map((signup: any) => ({
+  // Filter by search term on friend name or referral code (client-side filter after fetch)
+  let results = data || [];
+  if (filters.search) {
+    const searchLower = filters.search.toLowerCase();
+    results = results.filter((signup: any) => 
+      signup.referral_code.toLowerCase().includes(searchLower) ||
+      signup.friend?.name?.toLowerCase().includes(searchLower)
+    );
+  }
+
+  return results.map((signup: any) => ({
     id: signup.id,
     referrerId: signup.referrer_id,
     friendId: signup.friend_id,
-    friendUsername: signup.friend?.username || "Unknown",
+    friendUsername: signup.friend?.name || "Unknown",
     taskType: signup.task_type,
     referralCode: signup.referral_code,
     signupCountry: signup.signup_country,

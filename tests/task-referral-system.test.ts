@@ -411,7 +411,7 @@ describe("Task Referral System - Mock Tests", () => {
           created_at: "2024-01-01T00:00:00Z",
           qualified_at: "2024-01-02T00:00:00Z",
           paid_at: "2024-01-03T00:00:00Z",
-          friend: { username: "Alice" },
+          friend: { name: "Alice" },
         },
         {
           id: "signup-2",
@@ -429,7 +429,7 @@ describe("Task Referral System - Mock Tests", () => {
           created_at: "2024-01-05T00:00:00Z",
           qualified_at: null,
           paid_at: null,
-          friend: { username: "Bob" },
+          friend: { name: "Bob" },
         },
       ];
 
@@ -438,7 +438,7 @@ describe("Task Referral System - Mock Tests", () => {
         id: signup.id,
         referrerId: signup.referrer_id,
         friendId: signup.friend_id,
-        friendUsername: signup.friend?.username || "Unknown",
+        friendUsername: signup.friend?.name || "Unknown",
         taskType: signup.task_type,
         referralCode: signup.referral_code,
         signupCountry: signup.signup_country,
@@ -481,23 +481,42 @@ describe("Task Referral System - Mock Tests", () => {
       expect(tier1Paid).toHaveLength(1);
     });
 
-    it("should include friend username in results", () => {
-      const mockSignup = {
-        id: "signup-1",
-        friend: { username: "TestUser123" },
-      };
+    it("should search by friend name or referral code", () => {
+      const mockSignups = [
+        { referral_code: "T1-ALICE123", friend: { name: "Alice Smith" } },
+        { referral_code: "T1-BOB456", friend: { name: "Bob Johnson" } },
+        { referral_code: "AC-CHARLIE789", friend: { name: "Charlie Brown" } },
+      ];
 
-      const friendUsername = mockSignup.friend?.username || "Unknown";
-      expect(friendUsername).toBe("TestUser123");
+      // Search by friend name
+      const aliceSearch = mockSignups.filter((s) =>
+        s.friend?.name?.toLowerCase().includes("alice")
+      );
+      expect(aliceSearch).toHaveLength(1);
+      expect(aliceSearch[0].friend.name).toBe("Alice Smith");
+
+      // Search by referral code
+      const codeSearch = mockSignups.filter((s) =>
+        s.referral_code.toLowerCase().includes("bob")
+      );
+      expect(codeSearch).toHaveLength(1);
+      expect(codeSearch[0].referral_code).toBe("T1-BOB456");
+
+      // Search matches both name and code
+      const charlieSearch = mockSignups.filter((s) =>
+        s.referral_code.toLowerCase().includes("charlie") ||
+        s.friend?.name?.toLowerCase().includes("charlie")
+      );
+      expect(charlieSearch).toHaveLength(1);
     });
 
-    it("should handle missing friend username gracefully", () => {
+    it("should handle missing friend name gracefully", () => {
       const mockSignup = {
         id: "signup-1",
         friend: null,
       };
 
-      const friendUsername = mockSignup.friend?.username || "Unknown";
+      const friendUsername = mockSignup.friend?.name || "Unknown";
       expect(friendUsername).toBe("Unknown");
     });
   });
