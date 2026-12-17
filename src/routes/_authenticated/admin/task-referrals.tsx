@@ -1,11 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { useState } from "react";
 import { toast } from "sonner";
 import { formatMoney } from "@/lib/coinquest";
 import {
+  adminListTaskReferralConfigs,
+  adminUpdateTaskReferralConfig,
+  adminListTaskReferralSignups,
+  adminOverrideTaskReferral,
   adminListSpecialTasks,
   adminUpdateSpecialTaskCounts,
   adminListOfferTasks,
@@ -20,7 +22,6 @@ import {
   Search,
   Save,
   RotateCcw,
-  AlertTriangle
 } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/admin/task-referrals")({
@@ -43,24 +44,6 @@ type TaskConfig = {
   budget_used_usd: number;
 };
 
-type TaskSignup = {
-  id: string;
-  referrer_id: string;
-  friend_id: string;
-  task_type: string;
-  referral_code: string;
-  signup_country: string | null;
-  vpn_status: string;
-  status: string;
-  status_reason: string | null;
-  completion_type: string | null;
-  reward_paid_usd: number | null;
-  created_at: string;
-  qualified_at: string | null;
-  paid_at: string | null;
-  profiles?: { username: string }[];
-};
-
 function TaskReferralsAdmin() {
   const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState("");
@@ -68,89 +51,78 @@ function TaskReferralsAdmin() {
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [editingConfig, setEditingConfig] = useState<Partial<TaskConfig> | null>(null);
 
-  // Fetch configs
+  // Fetch configs via server function
   const { data: configs, isLoading: loadingConfigs } = useQuery({
     queryKey: ["admin-task-referral-configs"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("task_referral_config")
-        .select("*")
-        .order("task_type");
-      if (error) throw error;
+      const data = await adminListTaskReferralConfigs();
       return data as TaskConfig[];
     },
   });
 
-  // Fetch signups
+  // Fetch signups via server function
   const { data: signups, isLoading: loadingSignups } = useQuery({
     queryKey: ["admin-task-referral-signups", selectedTaskType, selectedStatus, searchTerm],
     queryFn: async () => {
-      let query = supabase
-        .from("task_referral_signups")
-        .select("*, profiles!task_referral_signups_friend_id_fkey(username)")
-        .order("created_at", { ascending: false })
-        .limit(100);
-
-      if (selectedTaskType !== "all") {
-        query = query.eq("task_type", selectedTaskType);
-      }
-
-      if (selectedStatus !== "all") {
-        query = query.eq("status", selectedStatus);
-      }
-
-      if (searchTerm) {
-        // Search by friend username or referral code
-        query = query.or(`referral_code.ilike.%${searchTerm}%`);
-      }
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return data as TaskSignup[];
+      return adminListTaskReferralSignups({
+        data: {
+          taskType: selectedTaskType,
+          status: selectedStatus,
+          search: searchTerm || undefined,
+          limit: 100,
+        },
+      });
     },
   });
 
-  // Update config mutation
+  // Update config mutation via server function
   const updateConfigMutation = useMutation({
     mutationFn: async (config: Partial<TaskConfig>) => {
-      const { error } = await supabase
-        .from("task_referral_config")
-        .update(config)
-        .eq("task_type", config.task_type!);
-      if (error) throw error;
+      if (!config.task_type) throw new Error("Task type required");
+      
+      return adminUpdateTaskReferralConfig({
+        data: {
+          taskType: config.task_type,
+          enabled: config.enabled,
+          title: config.title,
+          description: config.description,
+          rewardUsd: config.reward_usd,
+          eligibleCountries: config.eligible_countries,
+          requireVpnCheck: config.require_vpn_check,
+          allowedTypes: config.allowed_types,
+          minFriendEarningUsd: config.min_friend_earning_usd,
+          maxFriendsPerUser: config.max_friends_per_user,
+          maxFriendsPerDay: config.max_friends_per_day,
+          totalBudgetUsd: config.total_budget_usd,
+        },
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-task-referral-configs"] });
       toast.success("Configuration updated successfully");
       setEditingConfig(null);
     },
-    onError: (error) => {
+    onError: (error: Error) => {
       toast.error(`Failed to update: ${error.message}`);
     },
   });
 
-  // Admin action mutation (approve/reject/reverse)
+  // Admin action mutation via server function
   const adminActionMutation = useMutation({
     mutationFn: async ({ signupId, action, reason }: { signupId: string; action: string; reason: string }) => {
-      // This needs to be a server function that calls admin_task_referral_action
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error("Not authenticated");
-
-      const { data, error } = await supabase.rpc("admin_task_referral_action", {
-        p_admin_id: user.id,
-        p_signup_id: signupId,
-        p_action: action,
-        p_reason: reason,
+      return adminOverrideTaskReferral({
+        data: {
+          signupId,
+          action: action as "approve" | "reject" | "reverse",
+          reason,
+        },
       });
-
-      if (error) throw error;
-      return data;
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["admin-task-referral-signups"] });
-      toast.success(`Action completed: ${result || "success"}`);
+      toast.success(`Action completed: ${result?.result || "success"}`);
     },
-    onError: (error) => {
+    onError: (error: Error) => {
       toast.error(`Action failed: ${error.message}`);
     },
   });
@@ -169,7 +141,6 @@ function TaskReferralsAdmin() {
   };
 
   const filteredConfigs = configs || [];
-  const filteredSignups = signups || [];
 
   return (
     <div className="container max-w-6xl py-6 space-y-8">
@@ -226,6 +197,17 @@ function TaskReferralsAdmin() {
                           checked={editingConfig.enabled ?? false}
                           onChange={(e) =>
                             setEditingConfig({ ...editingConfig, enabled: e.target.checked })
+                          }
+                          className="h-5 w-5"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Require VPN Check</label>
+                        <input
+                          type="checkbox"
+                          checked={editingConfig.require_vpn_check ?? true}
+                          onChange={(e) =>
+                            setEditingConfig({ ...editingConfig, require_vpn_check: e.target.checked })
                           }
                           className="h-5 w-5"
                         />
@@ -302,6 +284,30 @@ function TaskReferralsAdmin() {
                       </div>
                     </div>
 
+                    {/* Allowed Types */}
+                    <div>
+                      <label className="block text-sm font-medium mb-2">Allowed Task Types</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {["offer_task", "survey_task", "microtask", "quest", "special_task"].map((type) => (
+                          <label key={type} className="flex items-center gap-2 text-sm">
+                            <input
+                              type="checkbox"
+                              checked={editingConfig.allowed_types?.includes(type) ?? false}
+                              onChange={(e) => {
+                                const current = editingConfig.allowed_types || [];
+                                const updated = e.target.checked
+                                  ? [...current, type]
+                                  : current.filter((t) => t !== type);
+                                setEditingConfig({ ...editingConfig, allowed_types: updated });
+                              }}
+                              className="h-4 w-4"
+                            />
+                            <span>{type.replace("_", " ")}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
                     {config.task_type === "tier1" && (
                       <div>
                         <label className="block text-sm font-medium mb-1">Eligible Countries (comma-separated)</label>
@@ -362,6 +368,14 @@ function TaskReferralsAdmin() {
                         <div className="text-muted-foreground">Min Earning</div>
                         <div className="font-semibold">${formatMoney(config.min_friend_earning_usd)}</div>
                       </div>
+                      <div>
+                        <div className="text-muted-foreground">VPN Check</div>
+                        <div className="font-semibold">{config.require_vpn_check ? "Required" : "Not Required"}</div>
+                      </div>
+                      <div className="col-span-2">
+                        <div className="text-muted-foreground">Allowed Types</div>
+                        <div className="font-semibold text-xs">{config.allowed_types.join(", ")}</div>
+                      </div>
                     </div>
 
                     {/* Warning for unlimited spending */}
@@ -386,12 +400,6 @@ function TaskReferralsAdmin() {
           </div>
         )}
       </div>
-
-      {/* Special Tasks Controls */}
-      <SpecialTasksSection />
-
-      {/* Offer Tasks Controls */}
-      <OfferTasksSection />
 
       {/* Special Tasks Controls */}
       <SpecialTasksSection />
@@ -456,7 +464,7 @@ function TaskReferralsAdmin() {
           <div className="surface-card p-8 text-center text-muted-foreground">
             Loading signups...
           </div>
-        ) : filteredSignups.length === 0 ? (
+        ) : !signups || signups.length === 0 ? (
           <div className="surface-card p-8 text-center text-muted-foreground">
             No signups found
           </div>
@@ -478,33 +486,31 @@ function TaskReferralsAdmin() {
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {filteredSignups.map((signup) => (
+                  {signups.map((signup: any) => (
                     <tr key={signup.id} className="hover:bg-muted/30">
                       <td className="p-3">
-                        <div className="font-medium">
-                          {signup.profiles?.[0]?.username || "Unknown"}
-                        </div>
+                        <div className="font-medium">{signup.friendUsername}</div>
                       </td>
                       <td className="p-3">
-                        <span className="text-xs font-mono">{signup.task_type}</span>
+                        <span className="text-xs font-mono">{signup.taskType}</span>
                       </td>
                       <td className="p-3">
-                        <span className="text-xs font-mono">{signup.referral_code}</span>
+                        <span className="text-xs font-mono">{signup.referralCode}</span>
                       </td>
                       <td className="p-3">
-                        <span className="text-xs">{signup.signup_country || "—"}</span>
+                        <span className="text-xs">{signup.signupCountry || "—"}</span>
                       </td>
                       <td className="p-3">
                         <span
                           className={`text-xs px-2 py-1 rounded ${
-                            signup.vpn_status === "clean"
+                            signup.vpnStatus === "clean"
                               ? "bg-green-100 text-green-700"
-                              : signup.vpn_status === "detected"
+                              : signup.vpnStatus === "detected"
                               ? "bg-red-100 text-red-700"
                               : "bg-yellow-100 text-yellow-700"
                           }`}
                         >
-                          {signup.vpn_status}
+                          {signup.vpnStatus}
                         </span>
                       </td>
                       <td className="p-3">
@@ -514,25 +520,25 @@ function TaskReferralsAdmin() {
                           {signup.status === "qualified" && <Clock className="h-4 w-4 text-yellow-500" />}
                           <span className="text-xs">{signup.status}</span>
                         </div>
-                        {signup.status_reason && (
-                          <div className="text-xs text-muted-foreground mt-1">{signup.status_reason}</div>
+                        {signup.statusReason && (
+                          <div className="text-xs text-muted-foreground mt-1">{signup.statusReason}</div>
                         )}
                       </td>
                       <td className="p-3">
-                        {signup.reward_paid_usd ? (
+                        {signup.rewardPaidUsd ? (
                           <span className="text-green-600 font-semibold">
-                            ${formatMoney(signup.reward_paid_usd)}
+                            ${formatMoney(signup.rewardPaidUsd)}
                           </span>
                         ) : (
                           "—"
                         )}
                       </td>
                       <td className="p-3 text-xs text-muted-foreground">
-                        {new Date(signup.created_at).toLocaleDateString()}
+                        {new Date(signup.createdAt).toLocaleDateString()}
                       </td>
                       <td className="p-3">
                         <div className="flex gap-2">
-                          {signup.vpn_status !== "clean" && signup.status === "joined" && (
+                          {signup.vpnStatus !== "clean" && signup.status === "joined" && (
                             <button
                               onClick={() => handleAdminAction(signup.id, "approve")}
                               className="text-xs px-2 py-1 bg-green-100 text-green-700 rounded hover:bg-green-200"
@@ -572,7 +578,6 @@ function TaskReferralsAdmin() {
     </div>
   );
 }
-
 
 // Special Tasks Section Component
 function SpecialTasksSection() {

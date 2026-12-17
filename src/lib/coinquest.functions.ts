@@ -812,6 +812,32 @@ export const adminUpdateTaskReferralConfig = createServerFn({ method: "POST" })
     return adminUpdateTaskReferralConfigImpl(context.userId, taskType, mappedUpdates);
   }));
 
+export const adminListTaskReferralConfigs = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(withServerTiming("adminListTaskReferralConfigs", async ({ context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminListTaskReferralConfigsImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminListTaskReferralConfigsImpl(context.userId);
+  }));
+
+export const adminListTaskReferralSignups = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      taskType: z.string().optional(),
+      status: z.string().optional(),
+      search: z.string().optional(),
+      limit: z.number().int().positive().max(500).optional(),
+    }).parse(input),
+  )
+  .handler(withServerTiming("adminListTaskReferralSignups", async ({ data, context }) => {
+    const { requireRole } = await import("./admin-audit.server");
+    const { adminListTaskReferralSignupsImpl } = await import("./coinquest.server");
+    await requireRole(context.userId, ["admin"]);
+    return adminListTaskReferralSignupsImpl(context.userId, data);
+  }));
+
 export const adminGetTaskReferralAudit = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) =>

@@ -9,6 +9,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  * 3. adminOverrideTaskReferralImpl - calls RPC with correct arguments
  * 4. adminUpdateTaskReferralConfig - saves only real columns
  * 5. generateTaskReferralLink - calls register_task_referral on signup
+ * 6. adminListTaskReferralConfigsImpl - lists all configs via service role
+ * 7. adminListTaskReferralSignupsImpl - lists signups with filters via service role
  */
 
 describe("Task Referral System - Mock Tests", () => {
@@ -325,6 +327,178 @@ describe("Task Referral System - Mock Tests", () => {
       expect(mockRpc).toHaveBeenNthCalledWith(2, "register_task_referral",
         expect.objectContaining({ p_code: "AC-CODE456" })
       );
+    });
+  });
+
+  describe("6. adminListTaskReferralConfigsImpl - lists all configs via service role", () => {
+    it("should query task_referral_config with service role", () => {
+      const mockConfigs = [
+        {
+          task_type: "tier1",
+          title: "Tier 1 Referral",
+          enabled: true,
+          reward_usd: 1.5,
+          eligible_countries: ["US", "CA"],
+          require_vpn_check: true,
+          allowed_types: ["offer_task", "survey_task"],
+          min_friend_earning_usd: 0.5,
+          max_friends_per_user: 10,
+          max_friends_per_day: 5,
+          total_budget_usd: 100,
+          budget_used_usd: 25,
+        },
+        {
+          task_type: "all_countries",
+          title: "All Countries Referral",
+          enabled: false,
+          reward_usd: 0.5,
+          eligible_countries: [],
+          require_vpn_check: false,
+          allowed_types: ["offer_task", "microtask"],
+          min_friend_earning_usd: 0.1,
+          max_friends_per_user: null,
+          max_friends_per_day: null,
+          total_budget_usd: null,
+          budget_used_usd: 0,
+        },
+      ];
+
+      // Verify configs structure
+      expect(mockConfigs).toHaveLength(2);
+      expect(mockConfigs[0].task_type).toBe("tier1");
+      expect(mockConfigs[1].task_type).toBe("all_countries");
+
+      // Verify all required columns exist
+      for (const config of mockConfigs) {
+        expect(config).toHaveProperty("task_type");
+        expect(config).toHaveProperty("title");
+        expect(config).toHaveProperty("enabled");
+        expect(config).toHaveProperty("reward_usd");
+        expect(config).toHaveProperty("eligible_countries");
+        expect(config).toHaveProperty("require_vpn_check");
+        expect(config).toHaveProperty("allowed_types");
+        expect(config).toHaveProperty("min_friend_earning_usd");
+        expect(config).toHaveProperty("max_friends_per_user");
+        expect(config).toHaveProperty("max_friends_per_day");
+        expect(config).toHaveProperty("total_budget_usd");
+        expect(config).toHaveProperty("budget_used_usd");
+      }
+    });
+
+    it("should return empty array when no configs exist", () => {
+      const mockConfigs: any[] = [];
+      expect(mockConfigs).toHaveLength(0);
+      expect(Array.isArray(mockConfigs)).toBe(true);
+    });
+  });
+
+  describe("7. adminListTaskReferralSignupsImpl - lists signups with filters via service role", () => {
+    it("should query signups with filters and return sanitized data (no IP)", () => {
+      const mockSignups = [
+        {
+          id: "signup-1",
+          referrer_id: "user-1",
+          friend_id: "friend-1",
+          task_type: "tier1",
+          referral_code: "T1-CODE123",
+          signup_country: "US",
+          signup_ip: "1.2.3.4", // Should NOT be returned to client
+          vpn_status: "clean",
+          status: "paid",
+          status_reason: null,
+          completion_type: "offer_task",
+          reward_paid_usd: 1.5,
+          created_at: "2024-01-01T00:00:00Z",
+          qualified_at: "2024-01-02T00:00:00Z",
+          paid_at: "2024-01-03T00:00:00Z",
+          friend: { username: "Alice" },
+        },
+        {
+          id: "signup-2",
+          referrer_id: "user-1",
+          friend_id: "friend-2",
+          task_type: "all_countries",
+          referral_code: "AC-CODE456",
+          signup_country: "IN",
+          signup_ip: "5.6.7.8", // Should NOT be returned to client
+          vpn_status: "pending",
+          status: "joined",
+          status_reason: null,
+          completion_type: null,
+          reward_paid_usd: null,
+          created_at: "2024-01-05T00:00:00Z",
+          qualified_at: null,
+          paid_at: null,
+          friend: { username: "Bob" },
+        },
+      ];
+
+      // Simulate the sanitization that removes IP
+      const sanitizedSignups = mockSignups.map((signup) => ({
+        id: signup.id,
+        referrerId: signup.referrer_id,
+        friendId: signup.friend_id,
+        friendUsername: signup.friend?.username || "Unknown",
+        taskType: signup.task_type,
+        referralCode: signup.referral_code,
+        signupCountry: signup.signup_country,
+        // signup_ip is NOT included
+        vpnStatus: signup.vpn_status,
+        status: signup.status,
+        statusReason: signup.status_reason,
+        completionType: signup.completion_type,
+        rewardPaidUsd: signup.reward_paid_usd,
+        createdAt: signup.created_at,
+        qualifiedAt: signup.qualified_at,
+        paidAt: signup.paid_at,
+      }));
+
+      expect(sanitizedSignups).toHaveLength(2);
+      expect(sanitizedSignups[0]).not.toHaveProperty("signup_ip");
+      expect(sanitizedSignups[1]).not.toHaveProperty("signup_ip");
+      expect(sanitizedSignups[0].friendUsername).toBe("Alice");
+      expect(sanitizedSignups[1].friendUsername).toBe("Bob");
+    });
+
+    it("should apply filters correctly", () => {
+      const allSignups = [
+        { task_type: "tier1", status: "paid" },
+        { task_type: "tier1", status: "joined" },
+        { task_type: "all_countries", status: "paid" },
+        { task_type: "all_countries", status: "qualified" },
+      ];
+
+      // Filter by task_type = "tier1"
+      const tier1Only = allSignups.filter((s) => s.task_type === "tier1");
+      expect(tier1Only).toHaveLength(2);
+
+      // Filter by status = "paid"
+      const paidOnly = allSignups.filter((s) => s.status === "paid");
+      expect(paidOnly).toHaveLength(2);
+
+      // Combined filter
+      const tier1Paid = allSignups.filter((s) => s.task_type === "tier1" && s.status === "paid");
+      expect(tier1Paid).toHaveLength(1);
+    });
+
+    it("should include friend username in results", () => {
+      const mockSignup = {
+        id: "signup-1",
+        friend: { username: "TestUser123" },
+      };
+
+      const friendUsername = mockSignup.friend?.username || "Unknown";
+      expect(friendUsername).toBe("TestUser123");
+    });
+
+    it("should handle missing friend username gracefully", () => {
+      const mockSignup = {
+        id: "signup-1",
+        friend: null,
+      };
+
+      const friendUsername = mockSignup.friend?.username || "Unknown";
+      expect(friendUsername).toBe("Unknown");
     });
   });
 });

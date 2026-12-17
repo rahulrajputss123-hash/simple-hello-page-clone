@@ -3126,6 +3126,91 @@ export async function adminUpdateTaskReferralConfigImpl(
 }
 
 /**
+ * List all task referral configs (admin only)
+ */
+export async function adminListTaskReferralConfigsImpl(adminId: string) {
+  await assertAdmin(supabaseAdmin, adminId);
+
+  const { data, error } = await supabaseAdmin
+    .from("task_referral_config")
+    .select("*")
+    .order("task_type");
+
+  if (error) throw new Error(`Failed to list configs: ${error.message}`);
+  return data || [];
+}
+
+/**
+ * List task referral signups with filters (admin only)
+ */
+export async function adminListTaskReferralSignupsImpl(
+  adminId: string,
+  filters: {
+    taskType?: string;
+    status?: string;
+    search?: string;
+    limit?: number;
+  },
+) {
+  await assertAdmin(supabaseAdmin, adminId);
+
+  let query = supabaseAdmin
+    .from("task_referral_signups")
+    .select(`
+      id,
+      referrer_id,
+      friend_id,
+      task_type,
+      referral_code,
+      signup_country,
+      vpn_status,
+      status,
+      status_reason,
+      completion_type,
+      reward_paid_usd,
+      created_at,
+      qualified_at,
+      paid_at,
+      friend:profiles!task_referral_signups_friend_id_fkey(username)
+    `)
+    .order("created_at", { ascending: false })
+    .limit(filters.limit || 100);
+
+  if (filters.taskType && filters.taskType !== "all") {
+    query = query.eq("task_type", filters.taskType);
+  }
+
+  if (filters.status && filters.status !== "all") {
+    query = query.eq("status", filters.status);
+  }
+
+  if (filters.search) {
+    query = query.or(`referral_code.ilike.%${filters.search}%`);
+  }
+
+  const { data, error } = await query;
+  if (error) throw new Error(`Failed to list signups: ${error.message}`);
+
+  return (data || []).map((signup: any) => ({
+    id: signup.id,
+    referrerId: signup.referrer_id,
+    friendId: signup.friend_id,
+    friendUsername: signup.friend?.username || "Unknown",
+    taskType: signup.task_type,
+    referralCode: signup.referral_code,
+    signupCountry: signup.signup_country,
+    vpnStatus: signup.vpn_status,
+    status: signup.status,
+    statusReason: signup.status_reason,
+    completionType: signup.completion_type,
+    rewardPaidUsd: signup.reward_paid_usd,
+    createdAt: signup.created_at,
+    qualifiedAt: signup.qualified_at,
+    paidAt: signup.paid_at,
+  }));
+}
+
+/**
  * Get task referral audit log (admin only)
  */
 export async function adminGetTaskReferralAuditImpl(adminId: string, params: {
