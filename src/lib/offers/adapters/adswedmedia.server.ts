@@ -24,6 +24,9 @@ const RATE_LIMIT = 20;
 const RATE_WINDOW_MS = 60 * 60 * 1000; // 60 minutes
 const callTimestamps: number[] = [];
 
+// Track unknown country names to avoid duplicate warnings
+const warnedCountryNames = new Set<string>();
+
 /** Sliding-window guard: throws before exceeding 20 calls / 60 minutes. */
 function enforceRateLimit() {
   const now = Date.now();
@@ -160,8 +163,11 @@ function normalizeCountries(value: string[] | string | null | undefined): string
     if (iso) {
       isoCodes.push(iso);
     } else {
-      // Unknown country name - log warning
-      console.warn(`[AdswedMedia] Unknown country name: "${countryName}"`);
+      // Unknown country name - log warning only once per process
+      if (!warnedCountryNames.has(countryName)) {
+        warnedCountryNames.add(countryName);
+        console.warn(`[AdswedMedia] Unknown country name: "${countryName}"`);
+      }
     }
   }
   
