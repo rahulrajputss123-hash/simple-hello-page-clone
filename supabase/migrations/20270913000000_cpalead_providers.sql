@@ -1,7 +1,8 @@
 -- CPAlead Offer Feed provider (CPA network)
--- API: https://cpalead.com/dashboard/reports/campaign_json.php
+-- API: https://www.cpalead.com/api/offers?id={PUBLISHER_ID}&type=cpa,cpi,cpe
 -- Types: cpa,cpi,cpe (skip CPT per requirements)
--- Postback: password-based authentication
+-- Postback: password-based authentication (CPALEAD_POSTBACK_PASSWORD)
+-- Click URLs: Append subid={userId}&subid2=feed at click time
 
 INSERT INTO public.offer_providers (
   slug,
@@ -22,15 +23,17 @@ VALUES (
     'max_offers', 50,
     'weight', 1,
     'exclude_gambling', true,
-    'offer_tasks_enabled', true
+    'offer_tasks_enabled', false
   ),
   'idle'
 )
 ON CONFLICT (slug) DO NOTHING;
 
 -- CPAlead SDK Offerwall provider (web_sdk iframe/webview wall)
--- Password-based postback authentication (no IP restriction or signature)
--- Postback password verification via CPALEAD_WALL_PASSWORD env var
+-- Password-based postback authentication (CPALEAD_POSTBACK_PASSWORD)
+-- Optional IP allowlist: 34.69.179.33 (enabled via CPALEAD_IP_CHECK=true)
+-- Postback path: same as feed (/api/public/feed-postback/cpalead)
+-- Source detection: subid2="wall" vs subid2="feed"
 
 INSERT INTO public.sdk_offerwall_providers (
   slug,
@@ -73,7 +76,7 @@ VALUES (
   'CPAlead',
   'CPA, CPI, and CPE offers',
   null, -- Admin can upload logo later
-  false, -- Enable after CPALEAD_WALL_PASSWORD configured
+  false, -- Enable after CPALEAD_POSTBACK_PASSWORD configured
   920, -- Display order (after Torox at 910)
   ARRAY['web', 'android', 'ios']::text[],
   'web_sdk',
@@ -82,18 +85,18 @@ VALUES (
   null, -- placement_id (not used)
   null, -- No publisher_id
   '{}'::jsonb,
-  jsonb_build_object('password', 'CPALEAD_WALL_PASSWORD'),
+  jsonb_build_object('password', 'CPALEAD_POSTBACK_PASSWORD'),
   'coins',
   1, -- USD payout from API
   0.8, -- 80% to users
   0, -- Min reward
   null, -- No max reward
   'nearest',
-  '/api/public/offerwall/cpalead',
+  '/api/public/feed-postback/cpalead',
   'none', -- Password check in adapter
   null, -- No signature secret (password-based auth)
-  null, -- No IP allowlist (CPAlead uses dynamic IPs)
-  'txid',
+  null, -- No IP allowlist (optional via CPALEAD_IP_CHECK=true)
+  'lead_id',
   'subid',
   'payout',
   'user_uuid',
@@ -101,7 +104,7 @@ VALUES (
   'transaction_id',
   720, -- 30 days deduplication window
   'testing',
-  'CPAlead web offerwall. Password-based postback authentication via CPALEAD_WALL_PASSWORD env var. Must respond with "OK" or "1" for success.',
+  'CPAlead web offerwall. Password-based postback authentication via CPALEAD_POSTBACK_PASSWORD env var. Source detection via subid2 (wall/feed). Optional IP allowlist 34.69.179.33 via CPALEAD_IP_CHECK=true. Must respond with "OK" or "1" for success.',
   '{}'::jsonb
 )
 ON CONFLICT (slug) DO NOTHING;

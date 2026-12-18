@@ -37,11 +37,11 @@ SET sync_config = jsonb_set(
 )
 WHERE slug = 'ogads';
 
--- AdswedMedia: Extend to support offer tasks
+-- AdswedMedia: SDK-only provider, disable offer tasks (no feed postback)
 UPDATE public.offer_providers
 SET sync_config = jsonb_set(
   COALESCE(sync_config, '{}'::jsonb),
   '{offer_tasks_enabled}',
-  'true'::jsonb
+  'false'::jsonb
 )
 WHERE slug = 'adswedmedia';

@@ -4,7 +4,7 @@ import { normalizeDevices } from "../normalize-devices";
 /**
  * CPAlead Offer Feed adapter (CPA network).
  * 
- * API: GET https://cpalead.com/dashboard/reports/campaign_json.php?id={PUBLISHER_ID}&type={types}
+ * API: GET https://www.cpalead.com/api/offers?id={PUBLISHER_ID}&type=cpa,cpi,cpe
  * Types: cpa,cpi,cpe (skip CPT per requirements)
  * 
  * Response: JSON array of offers
@@ -13,17 +13,17 @@ import { normalizeDevices } from "../normalize-devices";
  * 
  * Security:
  * - PUBLISHER_ID is public (included in URL)
- * - Postback password protects conversion endpoints
+ * - Postback password (CPALEAD_POSTBACK_PASSWORD) protects conversion endpoints
  * 
- * User placeholder: link contains [USER_ID] placeholder to replace at click time
- * (same pattern as other feed adapters).
+ * Click URLs: Append subid={userId}&subid2=feed at click time (see click-url.ts)
+ * Wall offers use subid2=wall instead to route postbacks correctly
  * 
  * Gambling Exclusion:
  * - sync_config.exclude_gambling (default true)
  * - Skips offers with "casino", "gambling", "betting", or "poker" in category
  */
 
-const API_BASE = "https://cpalead.com/dashboard/reports/campaign_json.php";
+const API_BASE = "https://www.cpalead.com/api/offers";
 
 type CPAleadOffer = {
   campaign_id?: string | number;

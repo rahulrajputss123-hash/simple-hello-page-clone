@@ -2,17 +2,24 @@
  * CPAlead Offer Feed/Wall postback processor.
  * 
  * Security:
- * - Password verification: ?password={POSTBACK_PASSWORD}
- * - No IP restrictions (CPAlead uses dynamic IPs)
+ * - Password verification: ?password={POSTBACK_PASSWORD} (constant-time comparison)
+ * - Optional IP allowlist: 34.69.179.33 (enabled via CPALEAD_IP_CHECK=true)
  * - Must respond HTTP 200 "OK" or "1" for success
  * - Idempotent: retries on non-200 status
+ * - Rejects if CPALEAD_POSTBACK_PASSWORD is not configured (never runs unauthenticated)
+ * 
+ * Source detection:
+ * - subid2="feed" → Feed offer
+ * - subid2="wall" → SDK wall offer
  * 
  * Postback parameters (macros from CPAlead):
  * - subid: User UUID
+ * - subid2: Source type ("feed" or "wall")
  * - campaign_id: Campaign/offer ID
  * - campaign_name: Offer name (logged only)
  * - payout: Network payout in USD (positive for credit, negative for reversal)
- * - txid: Transaction ID (deduplication key)
+ * - lead_id: Transaction ID (deduplication key for wall)
+ * - txid: Transaction ID (deduplication key for feed, fallback if lead_id missing)
  * - password: Postback password (from CPALEAD_POSTBACK_PASSWORD env var)
  * - ip: User's IP address (logged only)
  * - country: User's country code (logged only)
@@ -23,6 +30,8 @@
  * - Log the reversal for audit purposes
  * - Can use API key to query reversal details if needed
  */
+
+import { timingSafeEqual } from "crypto";
 
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { payReferralMilestone } from "@/lib/coinquest.server";
@@ -39,15 +48,28 @@ export type CPAleadPostbackResult = {
 
 export type CPAleadPostbackParams = {
   subid: string;
+  subid2?: string;
   campaign_id: string;
   campaign_name?: string;
   payout: string;
-  txid: string;
+  lead_id?: string;
+  txid?: string;
   password: string;
   ip?: string;
   country?: string;
   action?: string;
 };
+
+/**
+ * Constant-time string comparison to prevent timing attacks.
+ */
+function secureEquals(expected: string, provided: string): boolean {
+  if (!expected || !provided) return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(provided, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 /**
  * Validate UUID format (RFC 4122).
@@ -74,26 +96,46 @@ export async function processCPAleadPostback(
 ): Promise<CPAleadPostbackResult> {
   const {
     subid: userId,
+    subid2,
     campaign_id: externalOfferId,
     campaign_name: offerName,
     payout: payoutStr,
-    txid,
+    lead_id,
+    txid: txidParam,
     password: providedPassword,
     ip: userIp,
     country,
     action,
   } = params;
 
-  // 1. Verify password
+  // Determine transaction ID: lead_id for wall, txid for feed
+  const txid = lead_id || txidParam || "";
+  const source = subid2 === "wall" ? "wall" : "feed";
+
+  // 1. MUST have password configured - never run unauthenticated
   const postbackPassword = process.env["CPALEAD_POSTBACK_PASSWORD"];
   if (!postbackPassword) {
-    await logError("password_not_configured", null, userId, externalOfferId, txid, sourceIp, { userIp });
+    await logError("password_not_configured", null, userId, externalOfferId, txid, sourceIp, { userIp, source });
     return { ok: false, status: "rejected", reason: "password_not_configured" };
   }
 
-  if (providedPassword !== postbackPassword) {
-    await logError("invalid_password", null, userId, externalOfferId, txid, sourceIp, { userIp });
+  // 2. Constant-time password verification
+  if (!secureEquals(postbackPassword, providedPassword)) {
+    await logError("invalid_password", null, userId, externalOfferId, txid, sourceIp, { userIp, source });
     return { ok: false, status: "rejected", reason: "invalid_password" };
+  }
+
+  // 3. Optional IP allowlist (enabled via CPALEAD_IP_CHECK=true)
+  const ipCheckEnabled = process.env["CPALEAD_IP_CHECK"] === "true";
+  const allowedIp = "34.69.179.33";
+  
+  if (ipCheckEnabled && sourceIp !== allowedIp) {
+    await logError("invalid_source_ip", null, userId, externalOfferId, txid, sourceIp, { 
+      expectedIp: allowedIp,
+      userIp,
+      source,
+    });
+    return { ok: false, status: "rejected", reason: "invalid_source_ip" };
   }
 
   // 2. Validate required parameters
@@ -104,6 +146,7 @@ export async function processCPAleadPostback(
       hasTxid: Boolean(txid),
       hasPayout: Boolean(payoutStr),
       userIp,
+      source,
     });
     return { ok: false, status: "rejected", reason: "missing_parameters" };
   }

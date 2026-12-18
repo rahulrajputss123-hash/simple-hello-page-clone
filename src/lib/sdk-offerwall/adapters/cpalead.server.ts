@@ -1,9 +1,10 @@
 // CPAlead — S2S postback adapter for the web_sdk offerwall (iframe/webview).
 //
-// Password: verified via ?password={CPALEAD_WALL_PASSWORD} query parameter
-// CPAlead uses a simple password-based auth (no signature or IP restriction)
+// Password: verified via ?password={CPALEAD_POSTBACK_PASSWORD} query parameter
+// CPAlead uses a simple password-based auth (constant-time comparison)
+// NEVER runs unauthenticated - rejects if password env var is not configured
 //
-// Query parameter names: CPAlead sends {SUBID}, {CAMPAIGN_ID}, {TXID}, etc. as macros
+// Query parameter names: CPAlead sends {SUBID}, {CAMPAIGN_ID}, {LEAD_ID}, etc. as macros
 //
 // `payout` is USD-denominated, so currency_per_usd on the provider row must be 1.
 // convertSdkCurrency() then applies reward_multiplier (0.8) for the user's 80% share.
@@ -15,6 +16,18 @@
 
 import type { SdkOfferwallAdapter } from "../types";
 import { field, numericField } from "./_shared.server";
+import { timingSafeEqual } from "crypto";
+
+/**
+ * Constant-time string comparison to prevent timing attacks.
+ */
+function secureEquals(expected: string, provided: string): boolean {
+  if (!expected || !provided) return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(provided, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 /**
  * Case-insensitive field lookup (CPAlead macros may vary in casing).
@@ -50,17 +63,28 @@ export const cpaLeadSdkAdapter: SdkOfferwallAdapter = {
   integrationType: "web_sdk",
 
   parsePostback: (provider, payload) => {
-    // Password check
-    const wallPassword = process.env["CPALEAD_WALL_PASSWORD"];
+    // Password check - NEVER run unauthenticated
+    const wallPassword = process.env["CPALEAD_POSTBACK_PASSWORD"];
     const providedPassword = fieldCaseInsensitive(payload, "password");
     
-    // If password is not configured or doesn't match, return empty txId to reject
-    const validPassword = wallPassword && wallPassword.length > 0 && providedPassword === wallPassword;
+    // If password is not configured, reject immediately (empty txId)
+    if (!wallPassword || wallPassword.length === 0) {
+      return {
+        providerTransactionId: "",
+        providerUserRef: "",
+        providerOfferId: undefined,
+        currencyAmount: 0,
+        raw: payload,
+      };
+    }
+    
+    // Constant-time comparison to prevent timing attacks
+    const validPassword = secureEquals(wallPassword, providedPassword);
     
     // Read query parameters case-insensitively
     const userId = fieldCaseInsensitive(payload, "subid");
     const campaignId = fieldCaseInsensitive(payload, "campaign_id");
-    const txid = fieldCaseInsensitive(payload, "txid");
+    const leadId = fieldCaseInsensitive(payload, "lead_id");
     const payout = numericFieldCaseInsensitive(payload, "payout");
 
     // Reversal: payout < 0
@@ -71,7 +95,7 @@ export const cpaLeadSdkAdapter: SdkOfferwallAdapter = {
       // Empty on invalid password -> generic pipeline rejects it, nothing is credited.
       // Kept for reversal so the conversion is still recorded and deduplicated
       // against the eventual follow-up postback.
-      providerTransactionId: validPassword ? txid : "",
+      providerTransactionId: validPassword ? leadId : "",
       providerUserRef: userId,
       providerOfferId: campaignId || undefined,
       // payout is already USD; currency_per_usd = 1 on the provider row keeps
