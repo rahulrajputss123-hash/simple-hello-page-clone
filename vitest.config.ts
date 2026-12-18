@@ -36,6 +36,10 @@ export default defineConfig({
       'tests/marketplace-proof-mode.test.ts',
       'tests/server-timing.test.ts',
       'tests/task-referral-system.test.ts',
+      'tests/cpalead-adapter.test.ts',
+      'tests/cpalead-postback.test.ts',
+      'tests/cpalead-click-url.test.ts',
+      'tests/offer-task-picker.test.ts',
     ],
     exclude: [
       '**/node_modules/**',
