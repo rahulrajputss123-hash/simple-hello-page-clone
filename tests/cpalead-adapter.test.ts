@@ -51,7 +51,7 @@ describe("CPAlead Feed Adapter", () => {
     let capturedUrl = "";
     const mockFetch = async (url: string | URL) => {
       capturedUrl = url.toString();
-      return new Response(JSON.stringify([]), { status: 200 });
+      return new Response(JSON.stringify({ status: "success", number_offers: 0, offers: [] }), { status: 200 });
     };
     global.fetch = mockFetch as typeof fetch;
 
@@ -67,19 +67,23 @@ describe("CPAlead Feed Adapter", () => {
   });
 
   test("parses valid offer response", async () => {
-    const mockResponse = [
-      {
-        campaign_id: "1001",
-        campaign_name: "Test App Install",
-        campaign_description: "<p>Install and open the app</p>",
-        payout: "2.50",
-        countries: ["US", "CA"],
-        os: ["android", "ios"],
-        icon: "https://example.com/icon.png",
-        link: "https://example.com/click?offer=1001",
-        category: "App Install",
-      },
-    ];
+    const mockResponse = {
+      status: "success",
+      number_offers: 1,
+      offers: [
+        {
+          id: 1001,
+          title: "Test App Install",
+          description: "<p>Install and open the app</p>",
+          amount: 2.50,
+          countries: ["US", "CA"],
+          device: "mobile",
+          creatives: { url: "https://example.com/icon.png" },
+          link: "https://example.com/click?offer=1001",
+          category: "App Install",
+        },
+      ],
+    };
 
     const mockFetch = async () => {
       return new Response(JSON.stringify(mockResponse), { status: 200 });
@@ -95,30 +99,34 @@ describe("CPAlead Feed Adapter", () => {
       description: "Install and open the app",
       networkPayout: 2.5,
       countries: ["US", "CA"],
-      devices: ["android", "ios"],
+      devices: ["android", "ios"], // "mobile" normalizes to both
       category: "App Install",
     });
   });
 
   test("excludes gambling offers when configured", async () => {
-    const mockResponse = [
-      {
-        campaign_id: "2001",
-        campaign_name: "Casino Game",
-        campaign_description: "Play slots",
-        payout: "5.00",
-        link: "https://example.com/click?offer=2001",
-        category: "Casino",
-      },
-      {
-        campaign_id: "2002",
-        campaign_name: "Survey App",
-        campaign_description: "Take surveys",
-        payout: "1.50",
-        link: "https://example.com/click?offer=2002",
-        category: "Survey",
-      },
-    ];
+    const mockResponse = {
+      status: "success",
+      number_offers: 2,
+      offers: [
+        {
+          id: 2001,
+          title: "Casino Game",
+          description: "Play slots",
+          amount: 5.00,
+          link: "https://example.com/click?offer=2001",
+          category: "Casino",
+        },
+        {
+          id: 2002,
+          title: "Survey App",
+          description: "Take surveys",
+          amount: 1.50,
+          link: "https://example.com/click?offer=2002",
+          category: "Survey",
+        },
+      ],
+    };
 
     const mockFetch = async () => {
       return new Response(JSON.stringify(mockResponse), { status: 200 });
@@ -133,22 +141,26 @@ describe("CPAlead Feed Adapter", () => {
   });
 
   test("filters by country when context provided", async () => {
-    const mockResponse = [
-      {
-        campaign_id: "3001",
-        campaign_name: "US Only",
-        payout: "2.00",
-        countries: ["US"],
-        link: "https://example.com/click",
-      },
-      {
-        campaign_id: "3002",
-        campaign_name: "Canada Only",
-        payout: "2.00",
-        countries: ["CA"],
-        link: "https://example.com/click",
-      },
-    ];
+    const mockResponse = {
+      status: "success",
+      number_offers: 2,
+      offers: [
+        {
+          id: 3001,
+          title: "US Only",
+          amount: 2.00,
+          countries: ["US"],
+          link: "https://example.com/click",
+        },
+        {
+          id: 3002,
+          title: "Canada Only",
+          amount: 2.00,
+          countries: ["CA"],
+          link: "https://example.com/click",
+        },
+      ],
+    };
 
     const mockFetch = async () => {
       return new Response(JSON.stringify(mockResponse), { status: 200 });
@@ -162,15 +174,19 @@ describe("CPAlead Feed Adapter", () => {
   });
 
   test("handles empty countries (worldwide)", async () => {
-    const mockResponse = [
-      {
-        campaign_id: "4001",
-        campaign_name: "Worldwide Offer",
-        payout: "1.00",
-        countries: [],
-        link: "https://example.com/click",
-      },
-    ];
+    const mockResponse = {
+      status: "success",
+      number_offers: 1,
+      offers: [
+        {
+          id: 4001,
+          title: "Worldwide Offer",
+          amount: 1.00,
+          countries: [],
+          link: "https://example.com/click",
+        },
+      ],
+    };
 
     const mockFetch = async () => {
       return new Response(JSON.stringify(mockResponse), { status: 200 });
