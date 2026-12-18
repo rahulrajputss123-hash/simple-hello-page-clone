@@ -26,15 +26,23 @@ import { normalizeDevices } from "../normalize-devices";
 const API_BASE = "https://www.cpalead.com/api/offers";
 
 type CPAleadOffer = {
-  campaign_id?: string | number;
-  campaign_name?: string;
-  campaign_description?: string;
-  payout?: string | number;
+  id?: string | number;
+  title?: string;
+  description?: string;
+  long_description?: string;
+  conversion?: string;
+  amount?: string | number;
+  payout?: string | number; // Legacy fallback
+  payout_currency?: string;
+  payout_type?: string;
+  country?: string[] | string;
   countries?: string[] | string;
-  os?: string[] | string;
+  device?: string[] | string;
+  devices?: string[] | string;
   icon?: string;
-  creative?: string;
+  image?: string;
   link?: string;
+  creatives?: { url?: string };
   category?: string;
   epc?: string | number;
   cvr?: string | number;
@@ -209,15 +217,19 @@ export const cpaLeadAdapter: OfferProviderAdapter = {
       throw new Error(`CPAlead returned non-JSON: ${text.slice(0, 200)}`);
     }
 
-    // Handle both array response and {campaigns: [...]} wrapper
+    // Handle both array response and {offers: [...]} wrapper
     const rawOffers: CPAleadOffer[] = Array.isArray(parsed)
       ? parsed
-      : Array.isArray((parsed as { campaigns?: CPAleadOffer[] })?.campaigns)
-        ? (parsed as { campaigns: CPAleadOffer[] }).campaigns
+      : Array.isArray((parsed as { offers?: CPAleadOffer[] })?.offers)
+        ? (parsed as { offers: CPAleadOffer[] }).offers
         : [];
 
     if (!rawOffers.length) {
-      throw new Error("CPAlead API returned no offers.");
+      const responseType = Array.isArray(parsed) ? "array" : typeof parsed;
+      const keys = parsed && typeof parsed === "object" ? Object.keys(parsed).join(", ") : "none";
+      throw new Error(
+        `CPAlead API returned no offers. Response type: ${responseType}, keys: ${keys}`
+      );
     }
 
     // Track skip reasons for debugging
@@ -237,16 +249,16 @@ export const cpaLeadAdapter: OfferProviderAdapter = {
     const userCountry = context?.country?.toUpperCase() ?? null;
 
     for (const item of rawOffers) {
-      // Must have campaign_id
-      if (!item.campaign_id) {
+      // Must have id
+      if (!item.id) {
         skipReasons.missingId++;
         continue;
       }
 
-      const externalOfferId = String(item.campaign_id);
+      const externalOfferId = String(item.id);
       
-      // Must have name
-      if (!item.campaign_name || !item.campaign_name.trim()) {
+      // Must have title
+      if (!item.title || !item.title.trim()) {
         skipReasons.missingName++;
         continue;
       }
@@ -258,8 +270,8 @@ export const cpaLeadAdapter: OfferProviderAdapter = {
         continue;
       }
 
-      // Must have valid payout
-      const payout = Number.parseFloat(String(item.payout ?? "")) || 0;
+      // Must have valid payout (API uses 'amount' field)
+      const payout = Number.parseFloat(String(item.amount ?? "")) || 0;
       if (payout <= 0) {
         skipReasons.invalidPayout++;
         continue;
@@ -275,8 +287,8 @@ export const cpaLeadAdapter: OfferProviderAdapter = {
         continue;
       }
 
-      // Parse countries
-      const countries = parseCountries(item.countries);
+      // Parse countries (try both 'countries' and 'country' fields)
+      const countries = parseCountries(item.countries || item.country);
       
       // Filter by user country only if context provided (admin sync gets full catalog)
       if (userCountry && countries.length > 0) {
@@ -287,27 +299,27 @@ export const cpaLeadAdapter: OfferProviderAdapter = {
       }
 
       // Strip HTML from description
-      const description = stripHtml(item.campaign_description ?? "");
+      const description = stripHtml(item.description || item.long_description || "");
 
-      // Use instructions field for requirements
-      const requirements = item.instructions ? stripHtml(item.instructions) : "";
+      // Use conversion field for requirements, fallback to instructions
+      const requirements = item.conversion ? stripHtml(item.conversion) : (item.instructions ? stripHtml(item.instructions) : "");
 
-      // Parse and normalize devices
-      const devices = normalizeDevices(parseOs(item.os));
+      // Parse and normalize devices (try both 'devices' and 'device' fields)
+      const devices = normalizeDevices(parseOs(item.devices || item.device));
 
       // Map category
       const category = mapCategory(item.category);
 
-      // Icon: prefer icon, fallback to creative
-      const icon = String(item.icon ?? item.creative ?? "").trim();
+      // Icon: prefer creatives.url, fallback to icon or image fields
+      const icon = String(item.creatives?.url ?? item.icon ?? item.image ?? "").trim();
 
       offers.push({
         externalOfferId,
-        title: stripHtml(item.campaign_name.trim()),
+        title: stripHtml(item.title.trim()),
         description,
         requirements,
         icon,
-        // Click URL contains [USER_ID] placeholder — left as-is for per-user replacement
+        // Click URL will have subid and subid2 added at click time
         clickUrl,
         networkPayout: payout,
         countries,
