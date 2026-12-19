@@ -545,6 +545,7 @@ async function refreshProviderCountry(
   country: string,
   settings: FeedSettings,
   ip?: string | null,
+  fetchTimeoutMs?: number,
 ): Promise<CachedOffer[]> {
   // In-flight deduplication: only one refresh per provider+country at a time
   const dedupeKey = `${provider.id}:${country}`;
@@ -578,7 +579,12 @@ async function refreshProviderCountry(
 
   // The detected country is passed through to the adapter (adapters that support a GEO param can
   // use it; AdBlueMedia's feed endpoint has no country param, so its request stays unchanged).
-  const fetched = await adapter.fetchOffers(provider, { country, ip: ip ?? undefined });
+  // Adapters do not accept an AbortSignal, so the timeout is a Promise.race: on timeout we throw
+  // before any DB write, and the late adapter result (if any) is discarded.
+  const fetchPromise = adapter.fetchOffers(provider, { country, ip: ip ?? undefined });
+  const fetched = fetchTimeoutMs
+    ? await withTimeout(fetchPromise, fetchTimeoutMs, `${provider.slug} fetch timed out after ${fetchTimeoutMs}ms`)
+    : await fetchPromise;
   const limited = fetched.slice(0, maxOffers);
 
   let cached: CachedOffer[] = [];
@@ -680,6 +686,8 @@ async function refreshProviderCountry(
       last_synced_at: seenAt,
       expires_at: expiresAt,
       sync_error: null,
+      consecutive_failures: 0,
+      lock_until: null,
     } as never,
     { onConflict: "provider_id,country" },
   );
@@ -707,7 +715,110 @@ async function refreshProviderCountry(
   return ((data?.offers as CachedOffer[]) ?? []);
 }
 
-/** Serve fresh cache if valid; otherwise refresh synchronously. Falls back to stale on error. */
+// Refresh claim settings (see claim_feed_refresh in migration 20270915000000_feed_refresh_lock).
+const REFRESH_LOCK_SECONDS = 120;
+const REFRESH_COOLDOWN_SECONDS = 600;
+const PROVIDER_FETCH_TIMEOUT_MS = 25_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+/**
+ * Atomically claim the right to refresh one (provider, country) pair across ALL instances.
+ * Returns false when another instance holds the lock, or the (backed-off) cooldown has not passed.
+ */
+async function claimFeedRefresh(providerId: string, country: string): Promise<boolean> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabaseAdmin as any).rpc("claim_feed_refresh", {
+    p_provider_id: providerId,
+    p_country: country,
+    p_lock_seconds: REFRESH_LOCK_SECONDS,
+    p_cooldown_seconds: REFRESH_COOLDOWN_SECONDS,
+  });
+  if (error) {
+    console.error("[feed-cache] claim_feed_refresh failed:", error.message);
+    return false;
+  }
+  return data === true;
+}
+
+/** Record a failed refresh: bump consecutive_failures, store the error, release the lock. Offers are kept. */
+async function recordRefreshFailure(providerId: string, country: string, message: string) {
+  const { data } = await supabaseAdmin
+    .from("offer_feed_cache")
+    .select("consecutive_failures")
+    .eq("provider_id", providerId)
+    .eq("country", country)
+    .maybeSingle();
+  const failures = Number((data as { consecutive_failures?: number } | null)?.consecutive_failures ?? 0);
+  const { error } = await supabaseAdmin
+    .from("offer_feed_cache")
+    .update({
+      consecutive_failures: failures + 1,
+      sync_error: message,
+      lock_until: null,
+    } as never)
+    .eq("provider_id", providerId)
+    .eq("country", country);
+  if (error) console.error("[feed-cache] failed to record refresh failure:", error.message);
+}
+
+type ClaimedRefreshResult = { ok: true; count: number } | { ok: false; message: string };
+
+/**
+ * Run a refresh the caller has ALREADY claimed via claimFeedRefresh. Success resets the
+ * failure counter and lock (inside refreshProviderCountry's cache upsert); failure is recorded.
+ */
+async function runClaimedRefresh(
+  provider: OfferProvider,
+  country: string,
+  settings: FeedSettings,
+  ip?: string | null,
+): Promise<ClaimedRefreshResult> {
+  try {
+    const list = await refreshProviderCountry(provider, country, settings, ip, PROVIDER_FETCH_TIMEOUT_MS);
+    return { ok: true, count: list.length };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "feed refresh failed";
+    await recordRefreshFailure(provider.id, country, message);
+    return { ok: false, message };
+  }
+}
+
+/** Claim + refresh in the background, after the response is sent. Never blocks the user request. */
+function scheduleBackgroundRefresh(
+  provider: OfferProvider,
+  country: string,
+  settings: FeedSettings,
+  ip?: string | null,
+) {
+  waitUntil(
+    (async () => {
+      if (!(await claimFeedRefresh(provider.id, country))) return;
+      const result = await runClaimedRefresh(provider, country, settings, ip);
+      if (!result.ok) {
+        console.error(`[feed-cache] Background refresh failed for ${provider.slug} ${country}:`, result.message);
+      }
+    })().catch((err) => {
+      const message = err instanceof Error ? err.message : "background refresh failed";
+      console.error(`[feed-cache] Background refresh error for ${provider.slug} ${country}:`, message);
+    }),
+  );
+}
+
+/**
+ * Serve the cached offers for (provider, country). User requests never call the provider:
+ *  - fresh row  -> return it
+ *  - stale row  -> return the stale offers, refresh in the background if the claim succeeds
+ *  - no row     -> return [], refresh in the background if the claim succeeds
+ */
 async function getOrRefreshProviderCountry(
   provider: OfferProvider,
   country: string,
@@ -718,37 +829,8 @@ async function getOrRefreshProviderCountry(
   const fresh = existing && new Date(existing.expires_at).getTime() > Date.now();
   if (fresh) return (existing.offers as unknown as CachedOffer[]) ?? [];
 
-  // Stale-while-revalidate: if we have stale data, return it immediately and refresh in background
-  if (existing?.offers) {
-    const staleOffers = (existing.offers as unknown as CachedOffer[]) ?? [];
-    // Trigger refresh in background (don't await) using waitUntil to extend function lifetime
-    waitUntil(
-      refreshProviderCountry(provider, country, settings, ip).catch((err) => {
-        const message = err instanceof Error ? err.message : "feed refresh failed";
-        console.error(`[feed-cache] Background refresh failed for ${provider.slug} ${country}:`, message);
-        return supabaseAdmin
-          .from("offer_feed_cache")
-          .update({ sync_error: message } as never)
-          .eq("provider_id", provider.id)
-          .eq("country", country);
-      })
-    );
-    return staleOffers;
-  }
-
-  // No cache at all - must block and wait for refresh
-  try {
-    return await refreshProviderCountry(provider, country, settings, ip);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "feed refresh failed";
-    // Record the error but keep serving stale offers when we have them.
-    await supabaseAdmin
-      .from("offer_feed_cache")
-      .update({ sync_error: message } as never)
-      .eq("provider_id", provider.id)
-      .eq("country", country);
-    return [];
-  }
+  scheduleBackgroundRefresh(provider, country, settings, ip);
+  return ((existing?.offers as unknown as CachedOffer[] | undefined) ?? []);
 }
 
 async function enabledProviders(): Promise<OfferProvider[]> {
@@ -772,6 +854,47 @@ async function enabledProviders(): Promise<OfferProvider[]> {
   };
 
   return providers;
+}
+
+const COLD_COUNTRY_FALLBACK_LIMIT = 300;
+
+/**
+ * Network offers from enabled providers that have an offer_country_availability row for
+ * exactly `country`: active, not expired, reward > 0, newest last_seen_at first, max 300.
+ */
+async function coldCountryOffers(
+  country: string,
+  providers: OfferProvider[],
+): Promise<{ id: string; providerId: string }[]> {
+  const { data, error } = await supabaseAdmin
+    .from("offer_country_availability")
+    .select("offer_id, provider_id, offers!inner(is_active, expires_at, reward_amount)")
+    .eq("country", country)
+    .in("provider_id", providers.map((p) => p.id))
+    .eq("offers.is_active", true)
+    .gt("offers.reward_amount", 0)
+    .order("last_seen_at", { ascending: false })
+    // Over-fetch so expired rows filtered below don't shrink the list under the limit.
+    .limit(COLD_COUNTRY_FALLBACK_LIMIT * 2);
+  if (error) {
+    console.error("[feed-cache] cold-country fallback query failed:", error.message);
+    return [];
+  }
+  const now = Date.now();
+  type Row = {
+    offer_id: string;
+    provider_id: string;
+    offers: { is_active: boolean; expires_at: string | null; reward_amount: number | string } | null;
+  };
+  return ((data ?? []) as unknown as Row[])
+    .filter((r) => {
+      const o = r.offers;
+      if (!o || !o.is_active) return false;
+      if (o.expires_at && new Date(o.expires_at).getTime() <= now) return false;
+      return hasValidReward(Number(o.reward_amount));
+    })
+    .slice(0, COLD_COUNTRY_FALLBACK_LIMIT)
+    .map((r) => ({ id: r.offer_id, providerId: r.provider_id }));
 }
 
 /** Assemble the geo-targeted, ranked Featured Offers list for a given country. */
@@ -829,6 +952,15 @@ export async function assembleFeaturedImpl(
     const weight = weightByProviderId.get(provider.id) ?? 1;
     for (const item of list) {
       collected.set(item.id, Math.max(collected.get(item.id) ?? 0, weight));
+    }
+  }
+
+  // Cold country: no provider has cached offers for THIS country yet (refreshes run in the
+  // background). Fall back to network offers already recorded as available in this exact
+  // country. Never borrow another country's offers; if nothing matches, only manual offers show.
+  if (collected.size === 0 && providers.length > 0) {
+    for (const { id, providerId } of await coldCountryOffers(country, providers)) {
+      collected.set(id, Math.max(collected.get(id) ?? 0, weightByProviderId.get(providerId) ?? 1));
     }
   }
 
@@ -1396,152 +1528,157 @@ export async function getOfferByIdImpl(
 export type FeedRefreshSummary = {
   refreshed: { provider: string; country: string; count: number }[];
   errors: { provider: string; country: string; message: string }[];
+  /** Tasks this run claimed and attempted (refreshed + errors). */
+  processed: number;
+  /** Tasks another instance holds, or still in failure/attempt cooldown (claim returned false). */
+  skippedLocked: number;
+  /** Tasks not started because the time budget ran out; picked up by the next run. */
+  skippedBudget: number;
+  durationMs: number;
 };
+
+const CRON_TIME_BUDGET_MS = 45_000;
+const CRON_CONCURRENCY = 3;
+const PRIORITY_COUNTRY_DAYS = 14;
+const PRIORITY_COUNTRY_LIMIT = 15;
+
+async function topUserCountries(): Promise<string[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabaseAdmin as any).rpc("top_user_countries", {
+    p_days: PRIORITY_COUNTRY_DAYS,
+    p_limit: PRIORITY_COUNTRY_LIMIT,
+  });
+  if (error) {
+    console.error("[refreshAllFeedsImpl] top_user_countries failed:", error.message);
+    return [];
+  }
+  return ((data ?? []) as { country: string | null }[])
+    .map((r) => normalizeCountry(r.country))
+    .filter((c): c is string => Boolean(c));
+}
 
 /**
  * Background refresh entrypoint (called by the scheduled cron route).
- * Refreshes every enabled network for every country that has been requested at least once
- * (i.e. already present in offer_feed_cache) plus the configured default country.
- * 
- * Batching: Processes provider×country pairs in batches to stay within function timeout.
- * State is tracked via offer_feed_cache.expires_at - expired entries are prioritized.
- * Each invocation processes a batch, so pg_cron calling every 30min ensures continuous progress.
- * 
- * `force` ignores the expiry window.
+ *
+ * Order: every enabled provider for the default country and the top signup countries
+ * (top_user_countries(14, 15)) first, then the remaining expired cache rows, most expired first.
+ * Each task is claimed with claim_feed_refresh, so cron and user-triggered background refreshes
+ * never run the same (provider, country) twice, and failing providers back off.
+ * No new task starts once `CRON_TIME_BUDGET_MS` has passed since `startedAt`; each provider
+ * fetch is capped at 25 s and a timeout counts as a failure.
+ *
+ * `force` includes rows that are not expired yet (the claim cooldown still applies).
  */
 export async function refreshAllFeedsImpl(
   force = false,
-  batchSize = 20, // Process up to 20 provider×country pairs per run
+  startedAt: number = Date.now(),
 ): Promise<FeedRefreshSummary> {
-  const startTime = Date.now();
   const settings = await getFeedSettingsImpl();
   const providers = await enabledProviders();
-  const summary: FeedRefreshSummary = { refreshed: [], errors: [] };
-  if (!providers.length) return summary;
+  const summary: FeedRefreshSummary = {
+    refreshed: [],
+    errors: [],
+    processed: 0,
+    skippedLocked: 0,
+    skippedBudget: 0,
+    durationMs: 0,
+  };
+  const finish = () => {
+    summary.durationMs = Date.now() - startedAt;
+    return summary;
+  };
+  if (!providers.length) return finish();
 
-  const { data: cacheRows } = await supabaseAdmin
-    .from("offer_feed_cache")
-    .select("country, provider_id, expires_at");
-  
-  // Build set of countries to refresh
-  const countries = new Set<string>([
-    settings.defaultCountry,
-    "IN", "BD", "PK", "MA", "US" // Priority countries
+  const [{ data: cacheRows }, topCountries] = await Promise.all([
+    supabaseAdmin.from("offer_feed_cache").select("country, provider_id, expires_at"),
+    topUserCountries(),
   ]);
-  
+
+  const now = Date.now();
+  const providerById = new Map(providers.map((p) => [p.id, p]));
+  const expiresByKey = new Map<string, number>();
   for (const row of cacheRows ?? []) {
     const c = normalizeCountry(row.country);
-    if (c) countries.add(c);
+    if (c) expiresByKey.set(`${row.provider_id}:${c}`, new Date(row.expires_at).getTime());
   }
-
-  // Build list of all provider×country pairs that need refreshing
-  type RefreshTask = {
-    provider: OfferProvider;
-    country: string;
-    expiresAt: number;
-    priority: number; // Lower = higher priority (expired first)
+  const needsRefresh = (providerId: string, country: string) => {
+    if (force) return true;
+    const expiresAt = expiresByKey.get(`${providerId}:${country}`);
+    return expiresAt === undefined || expiresAt <= now;
   };
-  
+
+  type RefreshTask = { provider: OfferProvider; country: string };
   const tasks: RefreshTask[] = [];
-  const now = Date.now();
-  
-  for (const provider of providers) {
-    for (const country of countries) {
-      if (!force) {
-        const existing = cacheRows?.find(
-          r => r.provider_id === provider.id && normalizeCountry(r.country) === country
-        );
-        
-        if (existing) {
-          const expiresAt = new Date(existing.expires_at).getTime();
-          if (expiresAt > now) continue; // Still fresh, skip
-          
-          // Expired - add to tasks with priority based on how long it's been expired
-          const expiredDuration = now - expiresAt;
-          tasks.push({ provider, country, expiresAt, priority: expiredDuration });
-        } else {
-          // No cache entry - needs initial fetch (highest priority)
-          tasks.push({ provider, country, expiresAt: 0, priority: Infinity });
+  const queued = new Set<string>();
+  const enqueue = (provider: OfferProvider, country: string) => {
+    const key = `${provider.id}:${country}`;
+    if (queued.has(key) || !needsRefresh(provider.id, country)) return;
+    queued.add(key);
+    tasks.push({ provider, country });
+  };
+
+  // 1) Default country + top signup countries: all providers.
+  const priorityCountries = [
+    ...new Set([normalizeCountry(settings.defaultCountry), ...topCountries].filter(Boolean) as string[]),
+  ];
+  for (const country of priorityCountries) {
+    for (const provider of providers) enqueue(provider, country);
+  }
+
+  // 2) Remaining cache rows, most expired first.
+  const rest = [...expiresByKey.entries()]
+    .map(([key, expiresAt]) => {
+      const [providerId, country] = key.split(":");
+      return { provider: providerById.get(providerId), country, expiresAt };
+    })
+    .filter((t): t is { provider: OfferProvider; country: string; expiresAt: number } => Boolean(t.provider))
+    .sort((a, b) => a.expiresAt - b.expiresAt);
+  for (const t of rest) enqueue(t.provider, t.country);
+
+  // GemiAd allows 5 requests/min: space its requests 12 s apart (shared across workers).
+  const gemiAdDelay = 12_000;
+  let nextGemiAdAt = 0;
+
+  const budgetLeft = () => Date.now() - startedAt < CRON_TIME_BUDGET_MS;
+  let cursor = 0;
+  let notStarted = 0;
+
+  const worker = async () => {
+    while (cursor < tasks.length) {
+      if (!budgetLeft()) return;
+      const { provider, country } = tasks[cursor++];
+
+      if (provider.slug === "gemiad") {
+        const wait = Math.max(0, nextGemiAdAt - Date.now());
+        nextGemiAdAt = Math.max(Date.now(), nextGemiAdAt) + gemiAdDelay;
+        if (wait > 0) {
+          if (Date.now() + wait - startedAt >= CRON_TIME_BUDGET_MS) {
+            notStarted++; // taken off the queue but never started
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, wait));
         }
+      }
+
+      if (!(await claimFeedRefresh(provider.id, country))) {
+        summary.skippedLocked++;
+        continue;
+      }
+
+      summary.processed++;
+      const result = await runClaimedRefresh(provider, country, settings);
+      if (result.ok) {
+        summary.refreshed.push({ provider: provider.slug, country, count: result.count });
       } else {
-        // Force mode - refresh everything
-        tasks.push({ provider, country, expiresAt: 0, priority: 0 });
+        summary.errors.push({ provider: provider.slug, country, message: result.message });
       }
     }
-  }
-  
-  // Sort by priority (most expired / missing first)
-  tasks.sort((a, b) => b.priority - a.priority);
-  
-  // Process only first batchSize tasks
-  const batch = tasks.slice(0, batchSize);
-  
-  console.log(`[refreshAllFeedsImpl] Processing ${batch.length} of ${tasks.length} total tasks`);
+  };
 
-  // Track GemiAd requests for rate limiting (5 req/min)
-  let gemiAdRequests = 0;
-  const gemiAdDelay = 12000; // 12 seconds between requests = 5 per minute
-  let lastGemiAdRequest = 0;
+  await Promise.all(Array.from({ length: Math.min(CRON_CONCURRENCY, tasks.length) }, worker));
 
-  for (const task of batch) {
-    const { provider, country } = task;
-    const isGemiAd = provider.slug === "gemiad";
-    
-    try {
-      // Rate limit GemiAd requests
-      if (isGemiAd) {
-        const nowTime = Date.now();
-        const timeSinceLastRequest = nowTime - lastGemiAdRequest;
-        if (timeSinceLastRequest < gemiAdDelay && gemiAdRequests > 0) {
-          const waitTime = gemiAdDelay - timeSinceLastRequest;
-          await new Promise(resolve => setTimeout(resolve, waitTime));
-        }
-        lastGemiAdRequest = Date.now();
-        gemiAdRequests++;
-      }
-
-      const list = await refreshProviderCountry(provider, country, settings);
-      summary.refreshed.push({ provider: provider.slug, country, count: list.length });
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : "refresh failed";
-      
-      // Create cache row if it doesn't exist, with error recorded
-      const cacheRow = await readCacheRow(provider.id, country);
-      if (!cacheRow) {
-        const expiresAt = new Date(
-          Date.now() + Math.max(1, settings.refreshIntervalHours) * 60 * 60 * 1000,
-        ).toISOString();
-        
-        await supabaseAdmin.from("offer_feed_cache").insert({
-          provider_id: provider.id,
-          country,
-          offers: [] as never,
-          offer_count: 0,
-          last_synced_at: new Date().toISOString(),
-          expires_at: expiresAt,
-          sync_error: errorMessage,
-        } as never);
-      } else {
-        // Update existing row with error
-        await supabaseAdmin
-          .from("offer_feed_cache")
-          .update({ sync_error: errorMessage } as never)
-          .eq("provider_id", provider.id)
-          .eq("country", country);
-      }
-      
-      summary.errors.push({
-        provider: provider.slug,
-        country,
-        message: errorMessage,
-      });
-    }
-  }
-  
-  const duration = Date.now() - startTime;
-  console.log(`[refreshAllFeedsImpl] Completed in ${duration}ms - refreshed: ${summary.refreshed.length}, errors: ${summary.errors.length}`);
-  
-  return summary;
+  summary.skippedBudget = Math.max(0, tasks.length - cursor) + notStarted;
+  return finish();
 }
 
 /** Admin manual trigger: refresh one provider for one country (defaults to the default country). */
