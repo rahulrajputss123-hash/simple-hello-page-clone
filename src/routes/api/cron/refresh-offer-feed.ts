@@ -4,8 +4,9 @@ import { createFileRoute } from "@tanstack/react-router";
  * Scheduled background refresh for the offer feed cache.
  *
  * Not a per-request live fetch — this is meant to be hit by a cron scheduler on an interval.
- * It refreshes every enabled network for every country that has been requested at least once
- * (present in offer_feed_cache) plus the configured default country.
+ * Refreshes the default country + top signup countries first (all providers), then the most
+ * expired cache rows. Each task is claimed via claim_feed_refresh; no new task starts after 45 s.
+ * Response JSON always includes processed / skippedLocked / skippedBudget counts.
  *
  * Triggered once a day by Vercel Cron (schedule 0 3 * * *).
  * Auth: Authorization: Bearer must equal OFFER_FEED_CRON_SECRET.
@@ -47,6 +48,8 @@ function isAuthorized(request: Request): boolean {
 }
 
 async function handle(request: Request) {
+  // Time budget (45 s, enforced in refreshAllFeedsImpl) counts from here.
+  const startedAt = Date.now();
   if (!isAuthorized(request)) {
     return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
@@ -54,12 +57,22 @@ async function handle(request: Request) {
   const force = url.searchParams.get("force") === "1";
   try {
     const { refreshAllFeedsImpl } = await import("@/lib/offers/feed-cache.server");
-    const summary = await refreshAllFeedsImpl(force);
+    const summary = await refreshAllFeedsImpl(force, startedAt);
     return Response.json({ ok: true, ...summary });
   } catch (err) {
     // Log the real error server-side; don't leak internal details to the caller.
     console.error("[offer-feed-cron] refresh failed:", err);
-    return Response.json({ ok: false, error: "refresh failed" }, { status: 500 });
+    return Response.json(
+      {
+        ok: false,
+        error: "refresh failed",
+        processed: 0,
+        skippedLocked: 0,
+        skippedBudget: 0,
+        durationMs: Date.now() - startedAt,
+      },
+      { status: 500 },
+    );
   }
 }
 

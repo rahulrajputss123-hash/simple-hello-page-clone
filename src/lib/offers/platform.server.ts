@@ -19,33 +19,19 @@ export async function detectPlatformFromRequest(): Promise<"android" | "ios" | "
     const { getRequest } = await import("@tanstack/react-start/server");
     const request = getRequest();
     
-    if (!request) {
-      console.log("[platform] detected=null ua=no request object");
-      return null;
-    }
+    if (!request) return null;
     
     // Check for Capacitor-Platform header (if native app sets it)
     const capacitorPlatform = request.headers.get("capacitor-platform") || request.headers.get("x-capacitor-platform");
-    if (capacitorPlatform === "android") {
-      const ua = (request.headers.get("user-agent") || "").slice(0, 80);
-      console.log(`[platform] detected=android ua=${ua}`);
-      return "android";
-    }
-    if (capacitorPlatform === "ios") {
-      const ua = (request.headers.get("user-agent") || "").slice(0, 80);
-      console.log(`[platform] detected=ios ua=${ua}`);
-      return "ios";
-    }
+    if (capacitorPlatform === "android") return "android";
+    if (capacitorPlatform === "ios") return "ios";
     
     // Parse User-Agent
     const userAgent = request.headers.get("user-agent") || "";
-    const platform = detectPlatformFromUserAgent(userAgent);
-    const ua = userAgent.slice(0, 80);
-    console.log(`[platform] detected=${platform} ua=${ua}`);
-    return platform;
+    return detectPlatformFromUserAgent(userAgent);
   } catch (err) {
     // If we can't access headers, return null (unknown)
-    console.log(`[platform] detected=null ua=error: ${err instanceof Error ? err.message : "unknown"}`);
+    console.error(`[platform] detection failed: ${err instanceof Error ? err.message : "unknown"}`);
     return null;
   }
 }
