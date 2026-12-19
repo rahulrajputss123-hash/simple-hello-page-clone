@@ -54,6 +54,9 @@ function buildOfferwallUrl(slug: string, appId: string, userId: string): string 
   if (slug === "bitcotasks") {
     return `https://bitcotasks.com/offerwall/${appId}/${encodeURIComponent(userId)}`;
   }
+  if (slug === "cpalead") {
+    return `https://www.cpalead.com/wall/${appId}?subid=${encodeURIComponent(userId)}&subid2=wall`;
+  }
   return null;
 }
 

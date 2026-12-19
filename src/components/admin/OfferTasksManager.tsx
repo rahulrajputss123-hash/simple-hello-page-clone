@@ -73,6 +73,16 @@ export function OfferTasksManager() {
   const [pendingDelete, setPendingDelete] = useState<OfferTask | null>(null);
   const [showOfferSearch, setShowOfferSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedProviders, setSelectedProviders] = useState<string[]>([]);
+
+  // Available providers for filtering
+  const availableProviders = [
+    { slug: "torox", name: "Torox" },
+    { slug: "gemiad", name: "GemiAd" },
+    { slug: "adbluemedia", name: "AdBlueMedia" },
+    { slug: "ogads", name: "OGAds" },
+    { slug: "cpalead", name: "CPAlead" },
+  ];
 
   const tasks = useQuery({
     queryKey: ["admin-offer-tasks"],
@@ -80,8 +90,14 @@ export function OfferTasksManager() {
   });
 
   const offers = useQuery({
-    queryKey: ["admin-offer-search", searchQuery],
-    queryFn: () => searchOffers({ data: { query: searchQuery, limit: 20 } }),
+    queryKey: ["admin-offer-search", searchQuery, selectedProviders],
+    queryFn: () => searchOffers({ 
+      data: { 
+        query: searchQuery, 
+        limit: 20,
+        providerSlugs: selectedProviders.length > 0 ? selectedProviders : undefined,
+      } 
+    }),
     enabled: showOfferSearch,
   });
 
@@ -266,6 +282,41 @@ export function OfferTasksManager() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="pl-8"
               />
+            </div>
+
+            {/* Provider Filter */}
+            <div>
+              <Label className="text-sm font-medium mb-2 block">Filter by Provider</Label>
+              <div className="flex flex-wrap gap-2">
+                {availableProviders.map((provider) => (
+                  <label
+                    key={provider.slug}
+                    className="flex items-center gap-2 cursor-pointer rounded border px-3 py-1.5 text-sm transition-colors hover:bg-accent"
+                  >
+                    <Checkbox
+                      checked={selectedProviders.includes(provider.slug)}
+                      onCheckedChange={(checked) => {
+                        setSelectedProviders(
+                          checked
+                            ? [...selectedProviders, provider.slug]
+                            : selectedProviders.filter((s) => s !== provider.slug)
+                        );
+                      }}
+                    />
+                    <span>{provider.name}</span>
+                  </label>
+                ))}
+              </div>
+              {selectedProviders.length > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelectedProviders([])}
+                  className="mt-2 h-7 text-xs"
+                >
+                  Clear filters
+                </Button>
+              )}
             </div>
 
             {offers.isLoading && (

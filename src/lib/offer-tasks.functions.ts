@@ -641,7 +641,12 @@ async function logStartResult(
 
 /**
  * Search offers for admin task creation
- * Returns Torox/Gemiad offers with network payout for margin analysis
+ * Returns offers from providers with offer_tasks_enabled=true in sync_config
+ * 
+ * To enable a provider for offer tasks, add to its sync_config:
+ * { "offer_tasks_enabled": true }
+ * 
+ * Currently supported: torox, gemiad, adbluemedia, ogads, adswedmedia, cpalead
  */
 const searchOffersForTasksSchema = z.object({
   query: z.string().optional(),
@@ -656,6 +661,31 @@ export const searchOffersForTasks = createServerFn({ method: "POST" })
     const { assertAdmin } = await import("./coinquest.server");
     await assertAdmin(context.supabase, context.userId);
 
+    let providerSlugs: string[];
+    
+    if (data.providerSlugs) {
+      // Use provided slugs if specified
+      providerSlugs = data.providerSlugs;
+    } else {
+      // Query providers with offer_tasks_enabled=true in sync_config
+      const { data: providers, error: providerError } = await db
+        .from("offer_providers")
+        .select("slug, sync_config")
+        .eq("enabled", true);
+
+      if (providerError) throw new Error(providerError.message);
+
+      // Filter providers with offer_tasks_enabled=true in sync_config
+      providerSlugs = (providers || [])
+        .filter((p: any) => {
+          const syncConfig = p.sync_config || {};
+          return syncConfig.offer_tasks_enabled === true;
+        })
+        .map((p: any) => p.slug);
+
+      // No fallback - if no providers are flagged, return empty list
+    }
+
     let query = db
       .from("offers")
       .select(`
@@ -668,13 +698,10 @@ export const searchOffersForTasks = createServerFn({ method: "POST" })
         devices,
         expires_at,
         is_active,
-        offer_providers (slug, name)
+        offer_providers!inner (slug, name)
       `)
-      .eq("is_active", true);
-
-    // Filter by provider (default: Torox and Gemiad only)
-    const providers = data.providerSlugs || ["torox", "gemiad"];
-    query = query.in("offer_providers.slug", providers);
+      .eq("is_active", true)
+      .in("offer_providers.slug", providerSlugs);
 
     // Search by title
     if (data.query) {

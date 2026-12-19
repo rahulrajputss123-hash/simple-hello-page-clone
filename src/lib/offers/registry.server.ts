@@ -1,6 +1,7 @@
 import { adblueMediaAdapter } from "./adapters/adbluemedia.server";
 import { adswedMediaAdapter } from "./adapters/adswedmedia.server";
 import { affikeAdapter } from "./adapters/affike.server";
+import { cpaLeadAdapter } from "./adapters/cpalead.server";
 import { gemiAdAdapter } from "./adapters/gemiad.server";
 import { ogAdsAdapter } from "./adapters/ogads.server";
 import revtooAdapter from "./adapters/revtoo.server";
@@ -33,3 +34,4 @@ registerAdapter(adswedMediaAdapter);
 registerAdapter(revtooAdapter);
 registerAdapter(gemiAdAdapter);
 registerAdapter(toroxAdapter);
+registerAdapter(cpaLeadAdapter);

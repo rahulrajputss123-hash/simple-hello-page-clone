@@ -95,6 +95,23 @@ export function appendAffSub4(
     return url.split("[USER_ID]").join(userId);
   }
 
+  // CPAlead: append subid={userId}&subid2=feed for feed offers
+  // (wall offers use subid2=wall, but those go through SDK wall path, not this function)
+  if (providerSlug === "cpalead") {
+    if (!url) return null;
+    if (!userId) return url;
+    try {
+      const parsed = new URL(url);
+      parsed.searchParams.set("subid", userId);
+      parsed.searchParams.set("subid2", "feed");
+      return parsed.toString();
+    } catch {
+      // Fallback: append params if URL parsing fails
+      const sep = url.includes("?") ? "&" : "?";
+      return `${url}${sep}subid=${encodeURIComponent(userId)}&subid2=feed`;
+    }
+  }
+
   if (!url) return null;
   if (providerSlug !== "ogads" || !userId) return url;
   try {

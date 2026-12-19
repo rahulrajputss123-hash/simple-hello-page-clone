@@ -1,5 +1,6 @@
 import affikeSdkAdapter from "./adapters/affike.server";
 import bitcotasksSdkAdapter from "./adapters/bitcotasks.server";
+import cpaLeadSdkAdapter from "./adapters/cpalead.server";
 import cpxResearchSdkAdapter from "./adapters/cpxresearch.server";
 import gemiAdSdkAdapter from "./adapters/gemiad.server";
 import mooffersSdkAdapter from "./adapters/mooffers.server";
@@ -39,3 +40,4 @@ registerSdkAdapter(timewallSdkAdapter);
 registerSdkAdapter(theoremreachSdkAdapter);
 registerSdkAdapter(gemiAdSdkAdapter);
 registerSdkAdapter(toroxSdkAdapter);
+registerSdkAdapter(cpaLeadSdkAdapter);

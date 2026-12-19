@@ -36,6 +36,10 @@ export default defineConfig({
       'tests/marketplace-proof-mode.test.ts',
       'tests/server-timing.test.ts',
       'tests/task-referral-system.test.ts',
+      'tests/cpalead-adapter.test.ts',
+      'tests/cpalead-postback.test.ts',
+      'tests/cpalead-click-url.test.ts',
+      'tests/offer-task-picker.test.ts',
     ],
     exclude: [
       '**/node_modules/**',
@@ -49,6 +53,7 @@ export default defineConfig({
       'tests/bitcotasks-new-bearer.test.ts', // Live API test
       'tests/network-quest-unique-provider.test.ts', // Live API test
       'verify-network-progress.test.ts', // Live E2E test
+      'tests/cpalead-real-api.test.ts', // Live API test - no network calls in tests
     ],
   },
   resolve: {
