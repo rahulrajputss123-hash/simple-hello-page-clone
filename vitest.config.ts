@@ -53,6 +53,7 @@ export default defineConfig({
       'tests/bitcotasks-new-bearer.test.ts', // Live API test
       'tests/network-quest-unique-provider.test.ts', // Live API test
       'verify-network-progress.test.ts', // Live E2E test
+      'tests/cpalead-real-api.test.ts', // Live API test - no network calls in tests
     ],
   },
   resolve: {

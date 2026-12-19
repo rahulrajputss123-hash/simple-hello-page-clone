@@ -683,10 +683,7 @@ export const searchOffersForTasks = createServerFn({ method: "POST" })
         })
         .map((p: any) => p.slug);
 
-      // Fallback to default list if no providers have the flag set
-      if (providerSlugs.length === 0) {
-        providerSlugs = ["torox", "gemiad", "adbluemedia", "ogads", "adswedmedia", "cpalead"];
-      }
+      // No fallback - if no providers are flagged, return empty list
     }
 
     let query = db

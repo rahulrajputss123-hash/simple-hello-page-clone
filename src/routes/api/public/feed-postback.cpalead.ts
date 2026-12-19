@@ -6,7 +6,7 @@ import { createFileRoute } from "@tanstack/react-router";
  * CPAlead sends postbacks to this URL with password verification.
  * 
  * URL format (configured in CPAlead publisher dashboard):
- * https://yourdomain.com/api/public/feed-postback/cpalead?subid={subid}&subid2={subid2}&campaign_id={campaign_id}&campaign_name={campaign_name}&payout={payout}&lead_id={lead_id}&password={password}&ip={ip}&country={country}&action={action}
+ * https://yourdomain.com/api/public/feed-postback/cpalead?subid={subid}&subid2={subid2}&lead_id={lead_id}&campaign_id={campaign_id}&campaign_name={campaign_name}&payout={payout}&country_iso={country_iso}&ip_address={ip_address}&event_key={event_key}&gateway_id={gateway_id}&password={password}
  * 
  * Query parameters (all from CPAlead macros):
  * - subid: User UUID

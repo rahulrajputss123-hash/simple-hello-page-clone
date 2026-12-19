@@ -4,13 +4,13 @@
  * Security:
  * - Password verification: ?password={POSTBACK_PASSWORD} (constant-time comparison)
  * - Optional IP allowlist: 34.69.179.33 (enabled via CPALEAD_IP_CHECK=true)
- * - Must respond HTTP 200 "OK" or "1" for success
+ * - Must respond HTTP 200 "OK" or "1" for success, duplicate, reversal, unknown_offer, unknown_user
  * - Idempotent: retries on non-200 status
  * - Rejects if CPALEAD_POSTBACK_PASSWORD is not configured (never runs unauthenticated)
  * 
  * Source detection:
- * - subid2="feed" → Feed offer
- * - subid2="wall" → SDK wall offer
+ * - subid2="feed" → Feed offer (uses offers table)
+ * - subid2="wall" → SDK wall offer (routes to SDK postback pipeline)
  * 
  * Postback parameters (macros from CPAlead):
  * - subid: User UUID
@@ -18,8 +18,8 @@
  * - campaign_id: Campaign/offer ID
  * - campaign_name: Offer name (logged only)
  * - payout: Network payout in USD (positive for credit, negative for reversal)
- * - lead_id: Transaction ID (deduplication key for wall)
- * - txid: Transaction ID (deduplication key for feed, fallback if lead_id missing)
+ * - lead_id: Transaction ID (deduplication key)
+ * - txid: Transaction ID (fallback for feed if lead_id missing)
  * - password: Postback password (from CPALEAD_POSTBACK_PASSWORD env var)
  * - ip: User's IP address (logged only)
  * - country: User's country code (logged only)
@@ -108,7 +108,7 @@ export async function processCPAleadPostback(
     action,
   } = params;
 
-  // Determine transaction ID: lead_id for wall, txid for feed
+  // Determine transaction ID: lead_id preferred, fallback to txid
   const txid = lead_id || txidParam || "";
   const source = subid2 === "wall" ? "wall" : "feed";
 
@@ -138,7 +138,54 @@ export async function processCPAleadPostback(
     return { ok: false, status: "rejected", reason: "invalid_source_ip" };
   }
 
-  // 2. Validate required parameters
+  // 4. Route wall postbacks to SDK pipeline
+  if (source === "wall") {
+    const { processSdkPostback } = await import("@/lib/automation/postback.server");
+    
+    const result = await processSdkPostback({
+      slug: "cpalead",
+      params: {
+        transaction_id: txid,
+        user_id: userId,
+        payout: payoutStr,
+        offer_id: externalOfferId,
+        offer_name: offerName,
+        country,
+        action,
+      },
+      headers: {},
+      rawBody: "",
+      sourceIp,
+    });
+
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: result.ok ? "success" : "error",
+      source: "cpalead_postback_wall",
+      userId: result.ok ? userId : (isValidUuid(userId) ? userId : null),
+      message: `CPAlead wall postback ${result.status}`,
+      context: {
+        externalOfferId,
+        offerName,
+        txid,
+        payout: payoutStr,
+        result,
+        userIp,
+        country,
+        sourceIp,
+      },
+    });
+
+    return {
+      ok: result.ok,
+      status: result.status as "credited" | "duplicate" | "rejected",
+      reason: result.reason,
+      reward: result.reward,
+      claimId: result.conversionId,
+    };
+  }
+
+  // 5. Validate required parameters for feed postbacks
   if (!userId || !externalOfferId || !txid || !payoutStr) {
     await logError("missing_parameters", null, userId, externalOfferId, txid, sourceIp, {
       hasUserId: Boolean(userId),
@@ -148,26 +195,29 @@ export async function processCPAleadPostback(
       userIp,
       source,
     });
-    return { ok: false, status: "rejected", reason: "missing_parameters" };
+    // Return 200 OK to prevent retry
+    return { ok: true, status: "rejected", reason: "missing_parameters" };
   }
 
-  // 3. Validate UUID format before DB query
+  // 6. Validate UUID format before DB query
   if (!isValidUuid(userId)) {
     await logError("invalid_user_uuid", null, userId, externalOfferId, txid, sourceIp, { userIp });
-    return { ok: false, status: "rejected", reason: "invalid_user_uuid" };
+    // Return 200 OK to prevent retry
+    return { ok: true, status: "rejected", reason: "invalid_user_uuid" };
   }
 
-  // 4. Validate payout is a finite number
+  // 7. Validate payout is a finite number
   const payoutAmount = Number.parseFloat(payoutStr);
   if (!Number.isFinite(payoutAmount)) {
     await logError("invalid_payout", null, userId, externalOfferId, txid, sourceIp, {
       payout: payoutStr,
       userIp,
     });
-    return { ok: false, status: "rejected", reason: "invalid_payout" };
+    // Return 200 OK to prevent retry
+    return { ok: true, status: "rejected", reason: "invalid_payout" };
   }
 
-  // 5. Check for reversal: payout < 0
+  // 8. Check for reversal: payout < 0
   if (payoutAmount < 0) {
     // Check if there's an offer task completion to reverse
     const { data: offer } = await supabaseAdmin
@@ -231,10 +281,11 @@ export async function processCPAleadPostback(
       payout: payoutAmount,
       userIp,
     });
-    return { ok: false, status: "rejected", reason: "invalid_payout_amount" };
+    // Return 200 OK to prevent retry
+    return { ok: true, status: "rejected", reason: "invalid_payout_amount" };
   }
 
-  // 6. Find offer by external_offer_id and provider
+  // 9. Find offer by external_offer_id and provider
   const offerQuery = await supabaseAdmin
     .from("offers")
     .select("id, title, reward_amount, network_payout, revenue_share, is_active, provider_id, offer_providers!inner(slug)")
@@ -249,7 +300,8 @@ export async function processCPAleadPostback(
       offerName,
       userIp,
     });
-    return { ok: false, status: "rejected", reason: "offer_not_found" };
+    // Return 200 OK to prevent retry (unknown offer)
+    return { ok: true, status: "rejected", reason: "offer_not_found" };
   }
 
   if (!offer.is_active) {
@@ -257,14 +309,15 @@ export async function processCPAleadPostback(
       offerName,
       userIp,
     });
-    return { ok: false, status: "rejected", reason: "offer_inactive" };
+    // Return 200 OK to prevent retry
+    return { ok: true, status: "rejected", reason: "offer_inactive" };
   }
 
-  // 6a. Check for active offer task (Network Offer Tasks feature)
+  // 9a. Check for active offer task (Network Offer Tasks feature)
   const { getActiveOfferTask, processOfferTaskCompletion } = await import("@/lib/offer-tasks.server");
   const offerTask = await getActiveOfferTask(offer.id);
 
-  // 7. Validate user exists
+  // 10. Validate user exists
   const userQuery = await supabaseAdmin
     .from("profiles")
     .select("id")
@@ -276,10 +329,11 @@ export async function processCPAleadPostback(
       offerName,
       userIp,
     });
-    return { ok: false, status: "rejected", reason: "user_not_found" };
+    // Return 200 OK to prevent retry (unknown user)
+    return { ok: true, status: "rejected", reason: "user_not_found" };
   }
 
-  // 8. Calculate reward - offer task overrides normal reward calculation
+  // 11. Calculate reward - offer task overrides normal reward calculation
   let reward: number;
   let creditReason: string;
   
@@ -312,7 +366,7 @@ export async function processCPAleadPostback(
     creditReason = "offer_reward_amount";
   }
   
-  // 9. Apply caps
+  // 12. Apply caps
   const AUTO_CREDIT_CAP = Number(process.env["AUTO_CREDIT_CAP"]) || 50.0;
   const AUTO_CREDIT_HARD_LIMIT = Number(process.env["AUTO_CREDIT_HARD_LIMIT"]) || 2000.0;
   
@@ -320,7 +374,7 @@ export async function processCPAleadPostback(
   const exceedsSoftCap = reward > AUTO_CREDIT_CAP;
   const requiresManualReview = exceedsHardLimit || exceedsSoftCap;
 
-  // 10. Check for duplicate
+  // 13. Check for duplicate
   const existingClaim = await supabaseAdmin
     .from("offer_claims")
     .select("id, status")
@@ -348,7 +402,7 @@ export async function processCPAleadPostback(
     return { ok: true, status: "duplicate", reason: "duplicate", claimId: existingClaim.data.id };
   }
 
-  // 11. Insert pending claim with dedup fields
+  // 14. Insert pending claim with dedup fields
   const adminNote = requiresManualReview 
     ? (exceedsHardLimit ? "auto credit hard limit" : "auto credit cap")
     : null;
@@ -372,7 +426,7 @@ export async function processCPAleadPostback(
     return { ok: true, status: "duplicate", reason: "duplicate" };
   }
 
-  // 12. If amount exceeds cap, leave pending for manual review (do NOT credit wallet)
+  // 15. If amount exceeds cap, leave pending for manual review (do NOT credit wallet)
   if (requiresManualReview) {
     const capType = exceedsHardLimit ? "hard limit" : "soft cap";
     const capValue = exceedsHardLimit ? AUTO_CREDIT_HARD_LIMIT : AUTO_CREDIT_CAP;
@@ -405,7 +459,7 @@ export async function processCPAleadPostback(
     return { ok: true, status: "credited", reward, claimId: claimInsert.data.id };
   }
 
-  // 13. Settle claim and credit wallet atomically
+  // 16. Settle claim and credit wallet atomically
   try {
     const settled = await settleOfferClaimRpc({
       claimId: claimInsert.data.id,
@@ -444,7 +498,7 @@ export async function processCPAleadPostback(
     return { ok: false, status: "rejected", reason: "wallet_credit_failed" };
   }
 
-  // 14. Log success
+  // 17. Log success
   await logAutomation({
     eventType: "wallet_credit",
     status: "success",
@@ -467,7 +521,7 @@ export async function processCPAleadPostback(
     },
   });
 
-  // 14a. Log offer task completion if applicable
+  // 17a. Log offer task completion if applicable
   if (offerTask) {
     await processOfferTaskCompletion({
       offerTaskId: offerTask.id,
@@ -481,7 +535,7 @@ export async function processCPAleadPostback(
     });
   }
 
-  // 15. Pay referral milestone (non-fatal)
+  // 18. Pay referral milestone (non-fatal)
   try {
     await payReferralMilestone(userId, "earning", "Referral: friend's first earning");
   } catch {

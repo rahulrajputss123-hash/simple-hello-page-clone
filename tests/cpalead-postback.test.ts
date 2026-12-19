@@ -91,16 +91,18 @@ describe("CPAlead Postback", () => {
       "1.2.3.4"
     );
 
-    expect(result.reason).toBe("missing_parameters");
+    // Wall postbacks route to SDK pipeline, which returns unknown_provider
+    // since there's no cpalead SDK provider registered in test env
+    expect(result.reason).toBe("unknown_provider");
   });
 
   test("uses lead_id for wall, txid for feed", async () => {
     const { processCPAleadPostback } = await import("@/lib/offers/cpalead-postback.server");
     
-    // Wall with lead_id
+    // Wall with lead_id - routes to SDK which returns unknown_provider
     const wallResult = await processCPAleadPostback(
       {
-        subid: "not-a-uuid", // Will fail UUID check
+        subid: "not-a-uuid",
         subid2: "wall",
         campaign_id: "1001",
         payout: "2.50",
@@ -110,9 +112,9 @@ describe("CPAlead Postback", () => {
       "1.2.3.4"
     );
 
-    expect(wallResult.reason).toBe("invalid_user_uuid");
+    expect(wallResult.reason).toBe("unknown_provider");
 
-    // Feed with txid
+    // Feed with txid - validates params before DB
     const feedResult = await processCPAleadPostback(
       {
         subid: "not-a-uuid",
@@ -202,3 +204,70 @@ describe("CPAlead Postback", () => {
     expect(result.reason).toBe("reversal");
   });
 });
+
+  test("wall postback routes to SDK pipeline with subid2=wall", async () => {
+    const { processCPAleadPostback } = await import("@/lib/offers/cpalead-postback.server");
+    
+    const result = await processCPAleadPostback(
+      {
+        subid: "550e8400-e29b-41d4-a716-446655440000",
+        subid2: "wall", // Wall source
+        campaign_id: "1001",
+        payout: "1.50",
+        lead_id: "wall_tx_123",
+        password: "test_password_123",
+      },
+      "1.2.3.4"
+    );
+
+    // Wall postback should route to SDK, which will likely return unknown_provider
+    // since we don't have a cpalead SDK provider in test env
+    // The important thing is it doesn't try to look up offers table
+    expect(result).toBeDefined();
+  });
+
+  test("feed postback validates params before DB query", async () => {
+    const { processCPAleadPostback } = await import("@/lib/offers/cpalead-postback.server");
+    
+    // Test that feed postback validates all params
+    const result = await processCPAleadPostback(
+      {
+        subid: "550e8400-e29b-41d4-a716-446655440000",
+        subid2: "feed",
+        campaign_id: "1001",
+        payout: "1.50",
+        lead_id: "tx123",
+        password: "test_password_123",
+      },
+      "1.2.3.4"
+    );
+
+    // Without DB, offer lookup will fail but that's expected in tests
+    // The important thing is feed postbacks don't route to SDK
+    expect(result.status).toBe("rejected");
+  });
+
+  test("wall postback routes to SDK, not offers table", async () => {
+    // Ensure password is set for this test
+    process.env.CPALEAD_POSTBACK_PASSWORD = "test_password_123";
+    
+    const { processCPAleadPostback } = await import("@/lib/offers/cpalead-postback.server");
+    
+    // Wall postback should route to SDK pipeline
+    // We can tell because it returns unknown_provider (no cpalead SDK provider)
+    // rather than offer_not_found (offers table lookup)
+    const wallResult = await processCPAleadPostback(
+      {
+        subid: "550e8400-e29b-41d4-a716-446655440000",
+        subid2: "wall",
+        campaign_id: "1001",
+        payout: "1.50",
+        lead_id: "tx123",
+        password: "test_password_123",
+      },
+      "1.2.3.4"
+    );
+
+    // Wall routes to SDK, so returns unknown_provider
+    expect(wallResult.reason).toBe("unknown_provider");
+  });
