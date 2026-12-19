@@ -180,10 +180,33 @@ export async function processCPAleadPostback(
       },
     });
 
-    // For wall postbacks: 200 OK for unknown offer/user, 401 only for bad password
-    if (!result.ok && (result.reason === "invalid_password" || result.reason === "password_not_configured")) {
+    // For wall postbacks: Handle errors properly
+    // - Bad/missing password: 401 (not retriable)
+    // - Unknown user/offer, invalid params: 200 OK (not retriable)
+    // - Database/wallet errors: Return error so CPAlead retries
+    if (!result.ok) {
+      if (result.reason === "invalid_password" || result.reason === "password_not_configured") {
+        return {
+          ok: false,
+          status: "rejected" as const,
+          reason: result.reason,
+        };
+      }
+      
+      // Check if this is a retriable error (DB/wallet issues)
+      const retriableReasons = ["wallet_credit_failed", "database_error", "conversion_insert_failed"];
+      if (retriableReasons.includes(result.reason || "")) {
+        // Return error (5xx) so CPAlead retries
+        return {
+          ok: false,
+          status: "rejected" as const,
+          reason: result.reason,
+        };
+      }
+      
+      // Unknown user, unknown provider, invalid params: 200 OK (don't retry)
       return {
-        ok: false,
+        ok: true,
         status: "rejected" as const,
         reason: result.reason,
       };

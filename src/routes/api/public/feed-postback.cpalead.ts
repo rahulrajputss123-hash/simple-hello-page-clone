@@ -103,6 +103,12 @@ async function handle(request: Request) {
     return new Response("Unauthorized", { status: 401 });
   }
 
+  // Retriable errors return 500 so CPAlead retries
+  const retriableReasons = ["wallet_credit_failed", "database_error", "conversion_insert_failed"];
+  if (retriableReasons.includes(result.reason || "")) {
+    return new Response("Internal Server Error", { status: 500 });
+  }
+
   // Other errors return 400
   return new Response(result.reason ?? "Bad Request", { status: 400 });
 }
