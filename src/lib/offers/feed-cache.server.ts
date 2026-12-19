@@ -1650,14 +1650,15 @@ export async function refreshAllFeedsImpl(
 
       if (provider.slug === "gemiad") {
         const wait = Math.max(0, nextGemiAdAt - Date.now());
-        nextGemiAdAt = Math.max(Date.now(), nextGemiAdAt) + gemiAdDelay;
-        if (wait > 0) {
-          if (Date.now() + wait - startedAt >= CRON_TIME_BUDGET_MS) {
-            notStarted++; // taken off the queue but never started
-            return;
-          }
-          await new Promise((resolve) => setTimeout(resolve, wait));
+        if (Date.now() + wait - startedAt >= CRON_TIME_BUDGET_MS) {
+          // Skip only this GemiAd task; keep the worker going for other providers.
+          // nextGemiAdAt is not advanced, so a skipped task does not push the schedule forward.
+          notStarted++;
+          continue;
         }
+        // Reserve this GemiAd slot before waiting so other workers queue behind it.
+        nextGemiAdAt = Math.max(Date.now(), nextGemiAdAt) + gemiAdDelay;
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       }
 
       if (!(await claimFeedRefresh(provider.id, country))) {
