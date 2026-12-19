@@ -74,14 +74,21 @@ async function setup() {
   testUserId = authData.user.id;
   console.log("✓ Test user ID:", testUserId);
 
-  // Check wallet balance
-  const { data: profile } = await supabase
+  // Create profile manually (auth.admin.createUser doesn't trigger profile creation)
+  // Generate unique referral code
+  const referralCode = `TEST${Date.now()}`;
+  const { error: profileError } = await supabase
     .from("profiles")
-    .select("balance")
-    .eq("id", testUserId)
-    .single();
+    .insert({
+      id: testUserId,
+      name: "TEST CPAlead",
+      email: "test+cpalead@example.invalid",
+      wallet_balance: 0,
+      referral_code: referralCode,
+    });
   
-  console.log("✓ Initial balance:", profile?.balance);
+  if (profileError) throw profileError;
+  console.log("✓ Created profile with initial wallet_balance: 0");
 
   // Create TEST offer
   console.log("\n=== Creating TEST Offer ===");
@@ -138,10 +145,10 @@ async function testWallPostbackCreditsOnce() {
 
   const { data: before } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
-  console.log("Balance before:", before?.balance || "0");
+  console.log("Balance before:", before?.wallet_balance || "0");
 
   const { processCPAleadPostback } = await import("../src/lib/offers/cpalead-postback.server");
   const result = await processCPAleadPostback(
@@ -164,17 +171,17 @@ async function testWallPostbackCreditsOnce() {
 
   const { data: after } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
-  console.log("Balance after:", after?.balance || "0");
+  console.log("Balance after:", after?.wallet_balance || "0");
 
   if (!after || !before) {
     console.log("❌ TEST 1 FAILED: No profile data");
     return false;
   }
 
-  const credited = parseFloat(after.balance || "0") - parseFloat(before.balance || "0");
+  const credited = parseFloat(after.wallet_balance || "0") - parseFloat(before.wallet_balance || "0");
   console.log("Amount credited:", credited);
 
   if (result.ok && result.status === "credited" && credited > 0) {
@@ -191,7 +198,7 @@ async function testDuplicateLeadId() {
   
   const { data: before } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
 
@@ -212,11 +219,11 @@ async function testDuplicateLeadId() {
 
   const { data: after } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
 
-  if (result.ok && result.status === "duplicate" && after!.balance === before!.balance) {
+  if (result.ok && result.status === "duplicate" && after!.wallet_balance === before!.wallet_balance) {
     console.log("✅ TEST 2 PASSED");
     return true;
   } else {
@@ -230,7 +237,7 @@ async function testWrongPassword() {
   
   const { data: before } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
 
@@ -251,11 +258,11 @@ async function testWrongPassword() {
 
   const { data: after } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
 
-  if (!result.ok && result.reason === "invalid_password" && after!.balance === before!.balance) {
+  if (!result.ok && result.reason === "invalid_password" && after!.wallet_balance === before!.wallet_balance) {
     console.log("✅ TEST 3 PASSED");
     return true;
   } else {
@@ -296,7 +303,7 @@ async function testFeedPostbackWithOfferTask() {
   
   const { data: before } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
   console.log("Balance before:", before?.balance);
@@ -322,7 +329,7 @@ async function testFeedPostbackWithOfferTask() {
 
   const { data: after } = await supabase
     .from("profiles")
-    .select("balance")
+    .select("wallet_balance")
     .eq("id", testUserId)
     .single();
   console.log("Balance after:", after?.balance);
@@ -341,7 +348,7 @@ async function testFeedPostbackWithOfferTask() {
     createdIds.taskCompletions.push(completion.id);
   }
 
-  const credited = parseFloat(after!.balance) - parseFloat(before!.balance);
+  const credited = parseFloat(after!.wallet_balance) - parseFloat(before!.wallet_balance);
 
   if (result.ok && result.status === "credited" && credited > 0 && completion) {
     console.log("✅ TEST 5 PASSED");
