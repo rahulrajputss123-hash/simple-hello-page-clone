@@ -70,14 +70,24 @@ async function fetch7dActivity(
   const start14 = new Date(now - 14 * 24 * 3600 * 1000).toISOString();
   const boundary = new Date(now - 7 * 24 * 3600 * 1000).toISOString();
 
-  // Prefer real click events (which the OfferDetailsDialog inserts on "Continue")
-  const clicks = await supabaseAdmin
-    .from("offer_click_events")
-    .select("offer_id, created_at")
-    .in("offer_id", offerIds)
-    .gte("created_at", start14);
+  // Chunk .in() lists to 200 ids so a 1000-offer feed never builds a huge query string.
+  const chunks: string[][] = [];
+  for (let i = 0; i < offerIds.length; i += 200) chunks.push(offerIds.slice(i, i + 200));
 
-  const clickRows = (clicks.data ?? []) as { offer_id: string; created_at: string }[];
+  // Prefer real click events (which the OfferDetailsDialog inserts on "Continue")
+  const clickResults = await Promise.all(
+    chunks.map((ids) =>
+      supabaseAdmin
+        .from("offer_click_events")
+        .select("offer_id, created_at")
+        .in("offer_id", ids)
+        .gte("created_at", start14),
+    ),
+  );
+
+  const clickRows = clickResults.flatMap(
+    (r) => (r.data ?? []) as unknown as { offer_id: string; created_at: string }[],
+  );
   if (clickRows.length > 0) {
     for (const row of clickRows) {
       const bucket = row.created_at >= boundary ? recent : prior;
@@ -87,12 +97,18 @@ async function fetch7dActivity(
   }
 
   // Fallback: use offer_claims (undercounts real interest but is real data).
-  const claims = await supabaseAdmin
-    .from("offer_claims")
-    .select("offer_id, created_at")
-    .in("offer_id", offerIds)
-    .gte("created_at", start14);
-  for (const row of (claims.data ?? []) as { offer_id: string; created_at: string }[]) {
+  const claimResults = await Promise.all(
+    chunks.map((ids) =>
+      supabaseAdmin
+        .from("offer_claims")
+        .select("offer_id, created_at")
+        .in("offer_id", ids)
+        .gte("created_at", start14),
+    ),
+  );
+  for (const row of claimResults.flatMap(
+    (r) => (r.data ?? []) as unknown as { offer_id: string; created_at: string }[],
+  )) {
     const bucket = row.created_at >= boundary ? recent : prior;
     bucket.set(row.offer_id, (bucket.get(row.offer_id) ?? 0) + 1);
   }

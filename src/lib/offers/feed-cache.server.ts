@@ -10,6 +10,13 @@ import {
   type FeedSettings,
 } from "./feed-settings.server";
 import { normalizeCountry } from "./geo.server";
+import {
+  feedShuffleSeed,
+  networkBucket,
+  personalizeFeed,
+  type SnapshotOffer,
+  type UserClaimRow,
+} from "./feed-personalize.server";
 
 /**
  * Geo-targeted network offer cache + Featured Offers assembly.
@@ -23,26 +30,26 @@ import { normalizeCountry } from "./geo.server";
  *    offers ranked by (network weight * reward_amount).
  */
 
-// In-memory cache for assembled (non-user-specific) offer list (30-60s)
+// In-memory cache for the inline-assembled (non-user-specific) snapshot list, per country (60s)
 type AssembledCacheEntry = {
-  offers: (FeaturedOffer & { _tagsManual?: boolean })[];
+  offers: SnapshotOffer[];
   expires: number;
 };
 const _assembledCache = new Map<string, AssembledCacheEntry>();
 const ASSEMBLED_CACHE_TTL_MS = 60_000; // 60 seconds
 
 // In-flight promise deduplication for assembleFeaturedImpl
-const _assembleInFlight = new Map<string, Promise<FeaturedOffer[]>>();
+const _assembleInFlight = new Map<string, Promise<SnapshotOffer[]>>();
 
 // In-flight promise deduplication for refreshProviderCountry
 const _refreshInFlight = new Map<string, Promise<void>>();
 
 /**
- * Clear the in-memory assembled cache (for debugging/admin use)
+ * Clear in-memory feed caches and expire every stored snapshot (stale copy keeps serving until
+ * the background rebuild). Called after admin writes; await it so the update is not cut off.
  */
-export function clearAssembledCache() {
-  _assembledCache.clear();
-  console.log('[feed-cache] Cleared assembled cache');
+export async function clearAssembledCache(): Promise<void> {
+  await invalidateFeedSnapshots();
 }
 
 // In-memory TTL cache for enabled providers (60s)
@@ -105,37 +112,7 @@ function imageUrlFromIcon(icon: string | null | undefined): string | null {
   return typeof icon === "string" && /^https?:\/\//i.test(icon.trim()) ? icon.trim() : null;
 }
 
-/**
- * Simple hash function for seeded shuffling.
- * Takes a string seed and returns a number between 0 and 1.
- */
-function simpleHash(str: string): number {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash = hash & hash; // Convert to 32-bit integer
-  }
-  return Math.abs(hash) / 2147483647;
-}
-
-/**
- * Seeded shuffle using Fisher-Yates algorithm.
- * Seed format: userId (or IP) + ISO date string (YYYY-MM-DD).
- */
-function seededShuffle<T>(array: T[], seed: string): T[] {
-  const arr = [...array]; // Don't mutate original
-  const random = (max: number) => {
-    seed = String(simpleHash(seed) * 9999999); // Update seed for next call
-    return Math.floor(simpleHash(seed) * max);
-  };
-  
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = random(i + 1);
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
+// seededShuffle lives in feed-personalize.server.ts (applied per request, not in the snapshot).
 
 /**
  * Casino/betting keyword detection.
@@ -416,11 +393,19 @@ function offerRowFromNormalized(provider: OfferProvider, offer: NormalizedOffer,
 async function readCacheRow(providerId: string, country: string) {
   const { data } = await supabaseAdmin
     .from("offer_feed_cache")
-    .select("offers, expires_at")
+    .select("offers, expires_at, last_attempt_at, lock_until, consecutive_failures")
     .eq("provider_id", providerId)
     .eq("country", country)
     .maybeSingle();
-  return data;
+  return data as
+    | {
+        offers: unknown;
+        expires_at: string;
+        last_attempt_at?: string | null;
+        lock_until?: string | null;
+        consecutive_failures?: number | null;
+      }
+    | null;
 }
 
 /**
@@ -824,13 +809,30 @@ async function getOrRefreshProviderCountry(
   country: string,
   settings: FeedSettings,
   ip?: string | null,
+  backgroundRefresh = true,
 ): Promise<CachedOffer[]> {
   const existing = await readCacheRow(provider.id, country);
   const fresh = existing && new Date(existing.expires_at).getTime() > Date.now();
   if (fresh) return (existing.offers as unknown as CachedOffer[]) ?? [];
 
-  scheduleBackgroundRefresh(provider, country, settings, ip);
+  // Skip the claim RPC when the row already shows it would fail (locked or in cooldown).
+  if (backgroundRefresh && !claimWouldFail(existing)) {
+    scheduleBackgroundRefresh(provider, country, settings, ip);
+  }
   return ((existing?.offers as unknown as CachedOffer[] | undefined) ?? []);
+}
+
+/** Mirror of claim_feed_refresh's lock + cooldown check, on a row we already read. */
+function claimWouldFail(row: Awaited<ReturnType<typeof readCacheRow>>): boolean {
+  if (!row) return false;
+  const now = Date.now();
+  if (row.lock_until && new Date(row.lock_until).getTime() >= now) return true;
+  if (row.last_attempt_at) {
+    const failures = Math.min(Number(row.consecutive_failures ?? 0), 6);
+    const cooldownMs = REFRESH_COOLDOWN_SECONDS * 1000 * Math.min(2 ** failures, 36);
+    if (new Date(row.last_attempt_at).getTime() >= now - cooldownMs) return true;
+  }
+  return false;
 }
 
 async function enabledProviders(): Promise<OfferProvider[]> {
@@ -897,39 +899,54 @@ async function coldCountryOffers(
     .map((r) => ({ id: r.offer_id, providerId: r.provider_id }));
 }
 
-/** Assemble the geo-targeted, ranked Featured Offers list for a given country. */
+/**
+ * Fallback path: assemble the snapshot list inline (used only when no snapshot row exists yet).
+ * In-memory 60 s cache + in-flight dedupe per country. Returns the shared list; never mutate it.
+ */
 export async function assembleFeaturedImpl(
-  requestedCountry: string | null,
-  scope: "home" | "all",
-  presetSettings?: FeedSettings,
+  country: string,
+  settings: FeedSettings,
   ip?: string | null,
-  userId?: string | null,
-): Promise<FeaturedOffer[]> {
-  const settings = presetSettings ?? (await getFeedSettingsImpl());
-  const country = normalizeCountry(requestedCountry) ?? settings.defaultCountry;
+): Promise<SnapshotOffer[]> {
+  const cached = _assembledCache.get(country);
+  if (cached && cached.expires > Date.now()) return cached.offers;
 
-  // Check assembled cache (non-user-specific)
-  const cacheKey = `${country}:${scope}`;
-  const cached = _assembledCache.get(cacheKey);
-  if (cached && cached.expires > Date.now()) {
-    // Apply per-user filtering on cached list
-    const visible = userId ? await filterUserHiddenOffers(cached.offers, userId) : cached.offers;
-    if (scope === "home") return visible.slice(0, settings.featuredSlots);
-    return visible;
+  const inFlight = _assembleInFlight.get(country);
+  if (inFlight) return inFlight;
+
+  const buildPromise = buildFeaturedSnapshotOffers(country, settings, ip, true).then((offers) => {
+    _assembledCache.set(country, { offers, expires: Date.now() + ASSEMBLED_CACHE_TTL_MS });
+    return offers;
+  });
+  _assembleInFlight.set(country, buildPromise);
+  try {
+    return await buildPromise;
+  } finally {
+    _assembleInFlight.delete(country);
   }
+}
 
-  // In-flight deduplication: if already building this cache, wait for it
-  const inFlight = _assembleInFlight.get(cacheKey);
-  if (inFlight) {
-    const result = await inFlight;
-    const visible = userId ? await filterUserHiddenOffers(result, userId) : result;
-    if (scope === "home") return visible.slice(0, settings.featuredSlots);
-    return visible;
-  }
+/** Network offers below this count trigger the same-country availability fallback. */
+const COLD_COUNTRY_MIN_NETWORK_OFFERS = 30;
+const ID_CHUNK = 200;
 
-  // Start building and store promise for deduplication
-  const buildPromise = (async () => {
+function chunk<T>(items: T[], size = ID_CHUNK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
 
+/**
+ * Build the non-user-specific Featured list for one country, in PRE-SHUFFLE order with a `_k`
+ * bucket per item (see feed-personalize.server.ts). This is what offer_feed_snapshots stores.
+ * `backgroundRefresh` = false skips scheduling provider refreshes (the cron just ran them).
+ */
+export async function buildFeaturedSnapshotOffers(
+  country: string,
+  settings: FeedSettings,
+  ip?: string | null,
+  backgroundRefresh = true,
+): Promise<SnapshotOffer[]> {
   const [providers, hasImageUrl] = await Promise.all([enabledProviders(), offersHasImageUrl()]);
 
   const weightByProviderId = new Map(
@@ -942,7 +959,7 @@ export async function assembleFeaturedImpl(
 
   const providerResults = await Promise.all(
     providers.map(async (provider) => {
-      const list = await getOrRefreshProviderCountry(provider, country, settings, ip);
+      const list = await getOrRefreshProviderCountry(provider, country, settings, ip, backgroundRefresh);
       return { provider, list };
     }),
   );
@@ -955,10 +972,10 @@ export async function assembleFeaturedImpl(
     }
   }
 
-  // Cold country: no provider has cached offers for THIS country yet (refreshes run in the
-  // background). Fall back to network offers already recorded as available in this exact
-  // country. Never borrow another country's offers; if nothing matches, only manual offers show.
-  if (collected.size === 0 && providers.length > 0) {
+  // Cold / thin country: fewer than 30 network offers cached for THIS country (e.g. only one
+  // network has data). Add network offers already recorded as available in this exact country.
+  // Never borrow another country's offers; if nothing matches, only manual offers show.
+  if (collected.size < COLD_COUNTRY_MIN_NETWORK_OFFERS && providers.length > 0) {
     for (const { id, providerId } of await coldCountryOffers(country, providers)) {
       collected.set(id, Math.max(collected.get(id) ?? 0, weightByProviderId.get(providerId) ?? 1));
     }
@@ -966,19 +983,26 @@ export async function assembleFeaturedImpl(
 
   // Load network offers and manual offers IN PARALLEL
   // For network offers, we need to filter by country availability
-  const [networkOffersData, manualRowsData, countryAvailability] = await Promise.all([
-    // Network offers query - JOIN offer_providers for provider name
+  const collectedIds = [...collected.keys()];
+  const [networkOffersData, manualRowsData, visibleIds] = await Promise.all([
+    // Network offers query - JOIN offer_providers for provider name, chunked to 200 ids per query.
     // Exclude offers that have active offer_tasks (network offer tasks)
-    collected.size > 0
-      ? supabaseAdmin
+    Promise.all(
+      chunk(collectedIds).map((ids) =>
+        supabaseAdmin
           .from("offers")
           .select(
             "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, offer_providers!inner(name), offer_tasks!left(is_active)" +
               imageCol(hasImageUrl),
           )
-          .in("id", [...collected.keys()])
-          .eq("is_active", true)
-      : Promise.resolve({ data: [] }),
+          .in("id", ids)
+          .eq("is_active", true),
+      ),
+    ).then((results) => {
+      const failed = results.find((r) => r.error);
+      if (failed?.error) throw failed.error;
+      return { data: results.flatMap((r) => (r.data ?? []) as unknown[]) };
+    }),
     // Manual featured offers query - JOIN offer_providers for provider name
     // Exclude offers that have active offer_tasks (network offer tasks)
     supabaseAdmin
@@ -992,35 +1016,10 @@ export async function assembleFeaturedImpl(
       .eq("is_active", true)
       .order("admin_priority", { ascending: false })
       .order("sort_order", { ascending: true }),
-    // Get country availability for network offers
-    // Returns offers available in the requested country
-    collected.size > 0
-      ? supabaseAdmin
-          .from("offer_country_availability")
-          .select("offer_id")
-          .eq("country", country)
-          .in("offer_id", [...collected.keys()])
-      : Promise.resolve({ data: [] }),
+    // Offers visible in this country: availability row for this country, or no availability rows
+    // at all (global). One RPC with a uuid[] body instead of 1000-id query strings.
+    visibleOfferIdsForCountry(collectedIds, country),
   ]);
-
-  // Build a set of offer IDs available in this country
-  const availableInCountry = new Set(
-    (countryAvailability.data ?? []).map((row: any) => row.offer_id)
-  );
-
-  // Also get offers that have NO country availability entries (global offers)
-  // These are typically old offers or manually created offers
-  const offersWithNoAvailability = collected.size > 0
-    ? await supabaseAdmin
-        .from("offers")
-        .select("id")
-        .in("id", [...collected.keys()])
-        .not("id", "in", `(SELECT DISTINCT offer_id FROM offer_country_availability)`)
-    : { data: [] };
-  
-  const globalOfferIds = new Set(
-    (offersWithNoAvailability.data ?? []).map((row: any) => row.id)
-  );
 
   // Process network offers - filter by country availability
   const now = Date.now();
@@ -1034,7 +1033,7 @@ export async function assembleFeaturedImpl(
         if (hasActiveTask) return false;
       }
       // Include offers available in this country OR offers with no availability data (global)
-      return availableInCountry.has(o.id) || globalOfferIds.has(o.id);
+      return visibleIds.has(o.id);
     })
     .map((o) => ({
       id: o.id,
@@ -1070,38 +1069,18 @@ export async function assembleFeaturedImpl(
       _pushToBottom: (o as { push_to_bottom?: boolean | null }).push_to_bottom ?? null,
     }));
 
-  // Apply seeded shuffle to network offers, then separate by image and casino/bottom
-  const today = new Date().toISOString().split("T")[0]; // YYYY-MM-DD
-  const shuffleSeed = (userId || ip || "anonymous") + ":" + today;
-  const shuffled = seededShuffle(networkOffers, shuffleSeed);
-  
-  const regularWithImage: FeaturedOffer[] = [];
-  const bottomWithImage: FeaturedOffer[] = [];
-  const noImageOffers: FeaturedOffer[] = [];
-  
-  for (const offer of shuffled) {
-    const pushToBottom = (offer as any)._pushToBottom;
-    const shouldPushToBottom = 
-      pushToBottom === true || 
-      (pushToBottom === null && isCasinoOffer(offer.title, offer.description));
-    
-    const hasImage = hasValidImage(offer.image_url);
-    
-    if (!hasImage) {
-      // All no-image offers go to the very bottom
-      noImageOffers.push(offer);
-    } else if (shouldPushToBottom) {
-      // Casino/bottom offers with image
-      bottomWithImage.push(offer);
-    } else {
-      // Regular offers with image
-      regularWithImage.push(offer);
-    }
-    // Keep _pushToBottom for auto-tags logic, will be cleaned up later
-  }
-  
-  // Combine: regular WITH image, then bottom WITH image, then ALL no-image
-  const sortedNetworkOffers = [...regularWithImage, ...bottomWithImage, ...noImageOffers];
+  // Tag each network offer with the bucket it lands in after the per-user shuffle
+  // (r = with image, b = casino/push-to-bottom with image, n = no image). The shuffle itself
+  // runs per request in personalizeFeed, so the snapshot keeps the pre-shuffle order.
+  const taggedNetworkOffers: SnapshotOffer[] = networkOffers.map((offer) =>
+    Object.assign(offer, {
+      _k: networkBucket(
+        hasValidImage(offer.image_url),
+        (offer as { _pushToBottom?: boolean | null })._pushToBottom,
+        () => isCasinoOffer(offer.title, offer.description),
+      ),
+    }),
+  );
 
   // Process manual featured offers
   const manualOffers: FeaturedOffer[] = ((manualRowsData.data ?? []) as any[])
@@ -1152,79 +1131,146 @@ export async function assembleFeaturedImpl(
       _tagsManual: Boolean((o as { tags_manual?: boolean }).tags_manual),
     }));
 
-  const combined = [...manualOffers, ...sortedNetworkOffers];
-  // Overlay auto-tags for offers that don't have admin-locked tags.
+  const manualTagged: SnapshotOffer[] = manualOffers.map((o) => Object.assign(o, { _k: "m" as const }));
+  const combined: SnapshotOffer[] = [...manualTagged, ...taggedNetworkOffers];
+  // Overlay auto-tags for offers that don't have admin-locked tags (also removes _tagsManual /
+  // _pushToBottom). Tags are order-independent, so running this pre-shuffle is equivalent.
   await applyAutoTags(combined);
-
-  // Cache the assembled list (non-user-specific)
-  _assembledCache.set(cacheKey, {
-    offers: combined,
-    expires: Date.now() + ASSEMBLED_CACHE_TTL_MS,
-  });
-
-  // Return non-user-specific list - filtering happens AFTER awaiting buildPromise
   return combined;
-  })();
+}
 
-  _assembleInFlight.set(cacheKey, buildPromise);
-  
-  try {
-    const result = await buildPromise;
-    // Each caller applies their own per-user filtering
-    const visible = userId ? await filterUserHiddenOffers(result, userId) : result;
-    if (scope === "home") return visible.slice(0, settings.featuredSlots);
-    return visible;
-  } finally {
-    _assembleInFlight.delete(cacheKey);
+/** Offer ids (subset of `ids`) visible in `country`, via visible_offer_ids_for_country (chunked). */
+async function visibleOfferIdsForCountry(ids: string[], country: string): Promise<Set<string>> {
+  const visible = new Set<string>();
+  if (!ids.length) return visible;
+  const results = await Promise.all(
+    chunk(ids, 1000).map((part) =>
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (supabaseAdmin as any).rpc("visible_offer_ids_for_country", { p_ids: part, p_country: country }),
+    ),
+  );
+  for (const r of results as { data: unknown; error: { message: string } | null }[]) {
+    if (r.error) throw new Error(`visible_offer_ids_for_country failed: ${r.error.message}`);
+    for (const row of (r.data ?? []) as unknown[]) {
+      // setof uuid comes back as bare strings; tolerate { visible_offer_ids_for_country: id } too.
+      const id =
+        typeof row === "string"
+          ? row
+          : (row as Record<string, string> | null)?.["visible_offer_ids_for_country"];
+      if (id) visible.add(id);
+    }
   }
+  return visible;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Snapshot storage (offer_feed_snapshots; service role only)
+// ---------------------------------------------------------------------------------------------
+
+const SNAPSHOT_TTL_MS = 10 * 60_000;
+const PARSED_SNAPSHOT_TTL_MS = 30_000;
+const SNAPSHOT_LOCK_SECONDS = 120;
+const SNAPSHOT_COOLDOWN_SECONDS = 120;
+
+type StoredSnapshot = { offers: SnapshotOffer[]; expiresAt: number };
+/** Parsed snapshot per country, kept 30 s so a request does not re-download/parse the list. */
+const _parsedSnapshots = new Map<string, { snapshot: StoredSnapshot | null; cachedUntil: number }>();
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const snapshotsTable = () => (supabaseAdmin as any).from("offer_feed_snapshots");
+
+/** Read one country's snapshot. Placeholder rows (built_at = epoch) count as missing. */
+async function readSnapshot(country: string): Promise<StoredSnapshot | null> {
+  const mem = _parsedSnapshots.get(country);
+  if (mem && mem.cachedUntil > Date.now()) return mem.snapshot;
+
+  const { data, error } = await snapshotsTable()
+    .select("offers, expires_at, built_at")
+    .eq("country", country)
+    .maybeSingle();
+  if (error) {
+    console.error("[feed-cache] snapshot read failed:", error.message);
+    return null;
+  }
+  const row = data as { offers: unknown; expires_at: string; built_at: string } | null;
+  const built = row ? new Date(row.built_at).getTime() : 0;
+  const snapshot: StoredSnapshot | null =
+    row && built > 0 && Array.isArray(row.offers)
+      ? { offers: row.offers as SnapshotOffer[], expiresAt: new Date(row.expires_at).getTime() }
+      : null;
+  _parsedSnapshots.set(country, { snapshot, cachedUntil: Date.now() + PARSED_SNAPSHOT_TTL_MS });
+  return snapshot;
+}
+
+async function claimSnapshotBuild(country: string): Promise<boolean> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabaseAdmin as any).rpc("claim_snapshot_build", {
+    p_country: country,
+    p_lock_seconds: SNAPSHOT_LOCK_SECONDS,
+    p_cooldown_seconds: SNAPSHOT_COOLDOWN_SECONDS,
+  });
+  if (error) {
+    console.error("[feed-cache] claim_snapshot_build failed:", error.message);
+    return false;
+  }
+  return data === true;
+}
+
+async function storeSnapshot(country: string, offers: SnapshotOffer[]) {
+  const now = Date.now();
+  const { error } = await snapshotsTable().upsert(
+    {
+      country,
+      offers,
+      offer_count: offers.length,
+      built_at: new Date(now).toISOString(),
+      expires_at: new Date(now + SNAPSHOT_TTL_MS).toISOString(),
+      build_lock_until: null,
+    },
+    { onConflict: "country" },
+  );
+  if (error) throw new Error(`snapshot store failed: ${error.message}`);
+  _parsedSnapshots.set(country, {
+    snapshot: { offers, expiresAt: now + SNAPSHOT_TTL_MS },
+    cachedUntil: now + PARSED_SNAPSHOT_TTL_MS,
+  });
+}
+
+/** Build + store one country's snapshot. Caller must have claimed it via claimSnapshotBuild. */
+export async function buildFeaturedSnapshot(
+  country: string,
+  settings: FeedSettings,
+  backgroundRefresh = true,
+): Promise<number> {
+  const offers = await buildFeaturedSnapshotOffers(country, settings, null, backgroundRefresh);
+  await storeSnapshot(country, offers);
+  return offers.length;
+}
+
+/** Claim + rebuild in the background (after the response). `prebuilt` skips the rebuild work. */
+function scheduleSnapshotRebuild(country: string, settings: FeedSettings, prebuilt?: SnapshotOffer[]) {
+  waitUntil(
+    (async () => {
+      if (!(await claimSnapshotBuild(country))) return;
+      if (prebuilt) await storeSnapshot(country, prebuilt);
+      else await buildFeaturedSnapshot(country, settings);
+    })().catch((err) => {
+      const message = err instanceof Error ? err.message : "snapshot rebuild failed";
+      console.error(`[feed-cache] snapshot rebuild failed for ${country}:`, message);
+    }),
+  );
 }
 
 /**
- * Remove offers the user should no longer see:
- *  1. Offers they have an 'approved' claim for (completed).
- *  2. Limited-deal siblings: once the user holds a non-rejected claim on ANY offer
- *     in a deal_group, the OTHER offers in that group disappear (the claimed offer
- *     itself stays until it is approved, per rule 1).
+ * Mark every snapshot as expired (served stale until the background rebuild) and clear the
+ * in-memory caches. Called after admin writes that change the feed.
  */
-async function filterUserHiddenOffers(
-  offers: FeaturedOffer[],
-  userId: string,
-): Promise<FeaturedOffer[]> {
-  if (!offers.length) return offers;
-
-  // All of the user's non-rejected claims, with the claimed offer's deal_group_id.
-  const { data: claims } = await supabaseAdmin
-    .from("offer_claims")
-    .select("offer_id, status, offers:offer_id(deal_group_id)")
-    .eq("user_id", userId)
-    .neq("status", "rejected");
-
-  const approved = new Set<string>();
-  const claimedIdsByGroup = new Map<string, Set<string>>();
-  for (const c of (claims ?? []) as Array<{
-    offer_id: string;
-    status: string;
-    offers: { deal_group_id?: string | null } | null;
-  }>) {
-    if (c.status === "approved") approved.add(c.offer_id);
-    const group = c.offers?.deal_group_id ?? null;
-    if (group) {
-      if (!claimedIdsByGroup.has(group)) claimedIdsByGroup.set(group, new Set());
-      claimedIdsByGroup.get(group)!.add(c.offer_id);
-    }
-  }
-
-  if (!approved.size && !claimedIdsByGroup.size) return offers;
-
-  return offers.filter((o) => {
-    if (approved.has(o.id)) return false; // completed
-    if (o.deal_group_id) {
-      const claimedInGroup = claimedIdsByGroup.get(o.deal_group_id);
-      // Hide if a SIBLING (different offer) in this group has a non-rejected claim.
-      if (claimedInGroup && [...claimedInGroup].some((id) => id !== o.id)) return false;
-    }
-    return true;
-  });
+export async function invalidateFeedSnapshots(): Promise<void> {
+  _assembledCache.clear();
+  _parsedSnapshots.clear();
+  const nowIso = new Date().toISOString();
+  const { error } = await snapshotsTable().update({ expires_at: nowIso }).gt("expires_at", nowIso);
+  if (error) console.error("[feed-cache] snapshot invalidation failed:", error.message);
 }
 
 const KNOWN_TAGS: FeaturedOffer["tags"][number][] = ["Hot", "Trending", "Easy", "Popular"];
@@ -1340,63 +1386,60 @@ export async function getFeaturedFeedImpl(
 ): Promise<FeaturedFeedResult> {
   const settings = await getFeedSettingsImpl();
   const country = normalizeCountry(requestedCountry) ?? settings.defaultCountry;
-  let offers = await assembleFeaturedImpl(requestedCountry, scope, settings, ip, userId);
 
-  // Log before platform filter
-  const beforeFilterCount = offers.length;
-  const beforeGamesCount = offers.filter(o => o.category === "Games").length;
+  // 1) Non-user-specific list: stored snapshot (stale is fine; rebuild in background), else the
+  //    inline assemble path (first request for a new country) whose result seeds the snapshot.
+  const [snapshot, claims] = await Promise.all([
+    readSnapshot(country),
+    userId ? fetchUserClaims(userId) : Promise.resolve([] as UserClaimRow[]),
+  ]);
 
-  // Filter by user's platform ONLY if platform is known (android/ios/web)
-  // If platform is null (unknown), skip filtering and show all offers
-  if (userPlatform && userPlatform !== "web") {
-    const { filterOffersByPlatform } = await import("./platform.server");
-    offers = filterOffersByPlatform(offers, userPlatform);
-    
-    const afterFilterCount = offers.length;
-    const afterGamesCount = offers.filter(o => o.category === "Games").length;
-  } else if (userPlatform === "web") {
-    // Web: filter to only web-compatible or empty-device offers
-    const beforeWebCount = offers.length;
-    offers = offers.filter(o => !o.devices || o.devices.length === 0 || o.devices.includes("web"));
-    const afterWebCount = offers.length;
-    const afterGamesCount = offers.filter(o => o.category === "Games").length;
+  let base: readonly SnapshotOffer[];
+  if (snapshot) {
+    base = snapshot.offers;
+    if (snapshot.expiresAt <= Date.now()) scheduleSnapshotRebuild(country, settings);
   } else {
-    // Platform unknown - show all offers
+    let assembled: SnapshotOffer[] = [];
+    try {
+      assembled = await assembleFeaturedImpl(country, settings, ip);
+      scheduleSnapshotRebuild(country, settings, assembled);
+    } catch (err) {
+      console.error(
+        `[feed-cache] inline assemble failed for ${country}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+    base = assembled;
   }
 
-  // Enrich with user's claim status
-  offers = await enrichOffersWithClaimStatus(offers, userId);
-
-  // Replace Revtoo user ID placeholder with real user ID (server-side)
-  if (userId) {
-    const { REVTOO_USER_ID_PLACEHOLDER } = await import("./constants");
-    offers = offers.map(offer => {
-      if (offer.click_url && offer.click_url.includes(REVTOO_USER_ID_PLACEHOLDER)) {
-        return {
-          ...offer,
-          click_url: offer.click_url.split(REVTOO_USER_ID_PLACEHOLDER).join(userId),
-        };
-      }
-      return offer;
-    });
-  }
-
-  // Hide auto-computed tags (Hot, Trending, Easy, Popular) for network offers unless flag is "true"
-  // This runs AFTER assembleFeaturedImpl so cached objects are not mutated
-  const showNetworkOfferTags = process.env.SHOW_NETWORK_OFFER_TAGS === "true";
-  if (!showNetworkOfferTags) {
-    offers = offers.map(offer => {
-      // Only hide tags for network offers (source === 'network')
-      // Manual offers keep their tags unchanged
-      if (offer.source === "network") {
-        // Return a copy with tags cleared (don't mutate cached object)
-        return { ...offer, tags: [] };
-      }
-      return offer;
-    });
-  }
+  // 2) Per-user pass: shuffle, hidden offers, home slice, platform, claim status, Revtoo, tags.
+  const { REVTOO_USER_ID_PLACEHOLDER } = await import("./constants");
+  const offers = personalizeFeed(base, {
+    seed: feedShuffleSeed(userId, ip),
+    scope,
+    featuredSlots: settings.featuredSlots,
+    platform: userPlatform ?? null,
+    userId: userId ?? null,
+    claims,
+    revtooPlaceholder: REVTOO_USER_ID_PLACEHOLDER,
+    showNetworkOfferTags: process.env.SHOW_NETWORK_OFFER_TAGS === "true",
+  });
 
   return { country, offers };
+}
+
+/** All of the user's claims (newest first) with the claimed offer's deal_group_id. One query. */
+async function fetchUserClaims(userId: string): Promise<UserClaimRow[]> {
+  const { data, error } = await supabaseAdmin
+    .from("offer_claims")
+    .select("offer_id, status, reject_reason, created_at, offers:offer_id(deal_group_id)")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false });
+  if (error) {
+    console.error("[feed-cache] claims query failed:", error.message);
+    return [];
+  }
+  return (data ?? []) as unknown as UserClaimRow[];
 }
 
 /**
@@ -1534,10 +1577,16 @@ export type FeedRefreshSummary = {
   skippedLocked: number;
   /** Tasks not started because the time budget ran out; picked up by the next run. */
   skippedBudget: number;
+  /** Country snapshots rebuilt by this run. */
+  snapshotsBuilt: number;
+  /** Priority countries whose snapshot was not built (budget left, claimed elsewhere, or error). */
+  snapshotsSkipped: number;
   durationMs: number;
 };
 
 const CRON_TIME_BUDGET_MS = 45_000;
+/** Minimum remaining budget to start one snapshot build. */
+const SNAPSHOT_BUILD_MIN_MS = 8_000;
 const CRON_CONCURRENCY = 3;
 const PRIORITY_COUNTRY_DAYS = 14;
 const PRIORITY_COUNTRY_LIMIT = 15;
@@ -1581,6 +1630,8 @@ export async function refreshAllFeedsImpl(
     processed: 0,
     skippedLocked: 0,
     skippedBudget: 0,
+    snapshotsBuilt: 0,
+    snapshotsSkipped: 0,
     durationMs: 0,
   };
   const finish = () => {
@@ -1628,10 +1679,12 @@ export async function refreshAllFeedsImpl(
   // 2) Remaining cache rows, most expired first.
   const rest = [...expiresByKey.entries()]
     .map(([key, expiresAt]) => {
-      const [providerId, country] = key.split(":");
+      const [providerId = "", country = ""] = key.split(":");
       return { provider: providerById.get(providerId), country, expiresAt };
     })
-    .filter((t): t is { provider: OfferProvider; country: string; expiresAt: number } => Boolean(t.provider))
+    .filter((t): t is { provider: OfferProvider; country: string; expiresAt: number } =>
+      Boolean(t.provider && t.country),
+    )
     .sort((a, b) => a.expiresAt - b.expiresAt);
   for (const t of rest) enqueue(t.provider, t.country);
 
@@ -1646,7 +1699,9 @@ export async function refreshAllFeedsImpl(
   const worker = async () => {
     while (cursor < tasks.length) {
       if (!budgetLeft()) return;
-      const { provider, country } = tasks[cursor++];
+      const task = tasks[cursor++];
+      if (!task) return;
+      const { provider, country } = task;
 
       if (provider.slug === "gemiad") {
         const wait = Math.max(0, nextGemiAdAt - Date.now());
@@ -1679,6 +1734,29 @@ export async function refreshAllFeedsImpl(
   await Promise.all(Array.from({ length: Math.min(CRON_CONCURRENCY, tasks.length) }, worker));
 
   summary.skippedBudget = Math.max(0, tasks.length - cursor) + notStarted;
+
+  // Snapshots for the priority countries, only with the time budget that is left. A build is
+  // only started when at least SNAPSHOT_BUILD_MIN_MS of budget remains, so it ends inside it.
+  for (const country of priorityCountries) {
+    if (CRON_TIME_BUDGET_MS - (Date.now() - startedAt) < SNAPSHOT_BUILD_MIN_MS) {
+      summary.snapshotsSkipped++;
+      continue;
+    }
+    try {
+      if (!(await claimSnapshotBuild(country))) {
+        summary.snapshotsSkipped++;
+        continue;
+      }
+      await buildFeaturedSnapshot(country, settings, false);
+      summary.snapshotsBuilt++;
+    } catch (err) {
+      summary.snapshotsSkipped++;
+      console.error(
+        `[refreshAllFeedsImpl] snapshot build failed for ${country}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
   return finish();
 }
 
@@ -1697,7 +1775,7 @@ export async function adminRefreshProviderImpl(providerId: string, country?: str
   const list = await refreshProviderCountry(provider as unknown as OfferProvider, target, settings);
 
   // Clear assembled cache after provider sync
-  clearAssembledCache();
+  await clearAssembledCache();
 
   return { provider: provider.slug, country: target, count: list.length };
 }
