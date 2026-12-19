@@ -142,14 +142,18 @@ export async function processCPAleadPostback(
   if (source === "wall") {
     const { processSdkPostback } = await import("@/lib/automation/postback.server");
     
+    // Pass ORIGINAL CPAlead query params so adapter can read them
     const result = await processSdkPostback({
       slug: "cpalead",
       params: {
-        transaction_id: txid,
-        user_id: userId,
+        subid: userId,
+        subid2,
+        lead_id,
+        campaign_id: externalOfferId,
+        campaign_name: offerName,
         payout: payoutStr,
-        offer_id: externalOfferId,
-        offer_name: offerName,
+        password: providedPassword,
+        ip: userIp,
         country,
         action,
       },
@@ -160,7 +164,7 @@ export async function processCPAleadPostback(
 
     await logAutomation({
       eventType: "sdk_postback",
-      status: result.ok ? "success" : "error",
+      status: result.ok ? "success" : (result.reason === "invalid_password" ? "error" : "warning"),
       source: "cpalead_postback_wall",
       userId: result.ok ? userId : (isValidUuid(userId) ? userId : null),
       message: `CPAlead wall postback ${result.status}`,
@@ -176,8 +180,17 @@ export async function processCPAleadPostback(
       },
     });
 
+    // For wall postbacks: 200 OK for unknown offer/user, 401 only for bad password
+    if (!result.ok && (result.reason === "invalid_password" || result.reason === "password_not_configured")) {
+      return {
+        ok: false,
+        status: "rejected" as const,
+        reason: result.reason,
+      };
+    }
+
     return {
-      ok: result.ok,
+      ok: true,
       status: result.status as "credited" | "duplicate" | "rejected",
       reason: result.reason,
       reward: result.reward,
