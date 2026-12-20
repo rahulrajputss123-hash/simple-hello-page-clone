@@ -18,7 +18,8 @@ interface OfferCardProps {
   display_price: string | null;
   display_percent: number | null;
   claim_status?: "started" | "pending" | "approved" | "rejected" | null;
-  onPrefetch: () => void;
+  /** Optional extra warm-up on hover/touch. Route chunk preload is handled by preload="intent". */
+  onPrefetch?: () => void;
   isEager?: boolean; // First 6 cards
   isPriority?: boolean; // First 3 cards
 }

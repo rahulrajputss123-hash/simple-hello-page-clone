@@ -11,6 +11,13 @@ import {
 } from "./feed-settings.server";
 import { normalizeCountry } from "./geo.server";
 import {
+  buildSnapshotDetailFields,
+  extractDifficulty,
+  extractStepsFromRawPayload,
+  stripHtml,
+  type OfferStep,
+} from "./offer-detail-fields";
+import {
   feedShuffleSeed,
   networkBucket,
   personalizeFeed,
@@ -64,10 +71,7 @@ type CachedOffer = {
   networkPayout: number | null;
 };
 
-export type OfferStep = {
-  label: string;
-  usd: number;
-};
+export type { OfferStep };
 
 export type FeaturedOffer = {
   id: string;
@@ -106,6 +110,11 @@ export type FeaturedOffer = {
   steps?: OfferStep[];
   // Difficulty level (adswedmedia only)
   difficulty?: string;
+  /**
+   * Feed items only: true when description/requirements/not_allowed/steps/difficulty are complete
+   * (nothing was capped), so the detail screen can render from the feed without getOfferById.
+   */
+  has_detail?: boolean;
 };
 
 function imageUrlFromIcon(icon: string | null | undefined): string | null {
@@ -172,180 +181,7 @@ function hasValidImage(imageUrl: string | null): boolean {
   return trimmed.length > 0 && /^https?:\/\//i.test(trimmed);
 }
 
-/**
- * Strip HTML tags and decode entities from text.
- * Converts <br> and <br /> to newlines, decodes common entities, removes other tags.
- */
-function stripHtml(text: string): string {
-  if (!text) return "";
-  return text
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/<[^>]*>/g, "")
-    .trim();
-}
-
-/**
- * Decode HTML entities in text (for Torox eventName and similar fields).
- */
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&ndash;/g, "–")
-    .replace(/&mdash;/g, "—")
-    .replace(/&uuml;/g, "ü")
-    .replace(/&egrave;/g, "è")
-    .replace(/&eacute;/g, "é")
-    .replace(/&agrave;/g, "à")
-    .replace(/&aacute;/g, "á")
-    .replace(/&#(\d+);/g, (_match, num) => String.fromCharCode(parseInt(num, 10)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_match, hex) => String.fromCharCode(parseInt(hex, 16)));
-}
-
-/**
- * Extract step-by-step breakdown from raw_payload for affike, revtoo, torox, and gemiad.
- * Returns null if steps should not be shown (no valid steps, single generic step, etc).
- */
-function extractStepsFromRawPayload(
-  providerSlug: string | null,
-  rawPayload: unknown,
-  offerRewardAmount: number,
-  revenueShare: number | null,
-  defaultRevenueShare: number,
-): OfferStep[] | null {
-  if (!rawPayload || typeof rawPayload !== "object") return null;
-  
-  const payload = rawPayload as Record<string, unknown>;
-  const share = revenueShare ?? defaultRevenueShare;
-  
-  // torox: events = [{ eventId, orderId, eventName, payout, amount, timeframeMin, timeframeMax }]
-  if (providerSlug === "torox" && Array.isArray(payload.events)) {
-    const events = payload.events as Array<{
-      eventId?: number;
-      orderId?: number;
-      eventName?: string;
-      payout?: number;
-      amount?: number;
-      timeframeMin?: number;
-      timeframeMax?: number | null;
-    }>;
-    
-    if (events.length === 0) return null;
-    
-    // Sort by orderId
-    const sorted = [...events].sort((a, b) => (a.orderId ?? 0) - (b.orderId ?? 0));
-    
-    const steps: OfferStep[] = [];
-    for (const event of sorted) {
-      const label = decodeHtmlEntities(stripHtml(event.eventName || "")).trim();
-      const payout = Number(event.payout) || 0;
-      if (!label || payout <= 0) continue;
-      
-      const usd = payout * share;
-      steps.push({ label, usd });
-    }
-    
-    return steps.length > 0 ? steps : null;
-  }
-  
-  // gemiad: events = [{ action: { en }, payout }]
-  if (providerSlug === "gemiad" && Array.isArray(payload.events)) {
-    const events = payload.events as Array<{
-      action?: { en?: string };
-      payout?: string | number;
-    }>;
-    
-    if (events.length === 0) return null;
-    
-    const steps: OfferStep[] = [];
-    for (const event of events) {
-      const label = stripHtml(event.action?.en || "").trim();
-      const payout = Number(event.payout) || 0;
-      if (!label || payout <= 0) continue;
-      
-      const usd = payout * share;
-      steps.push({ label, usd });
-    }
-    
-    // If only one step with generic label, don't show steps
-    if (steps.length === 1 && steps[0].label.toLowerCase() === "complete the offer") {
-      return null;
-    }
-    
-    return steps.length > 0 ? steps : null;
-  }
-  
-  // affike: conversionEvents = [{ id, action, points }]
-  if (providerSlug === "affike" && Array.isArray(payload.conversionEvents)) {
-    const events = payload.conversionEvents as Array<{
-      id?: string;
-      action?: string;
-      points?: number;
-    }>;
-    
-    const totalPoints = events.reduce((sum, e) => sum + (Number(e.points) || 0), 0);
-    if (totalPoints === 0) return null;
-    
-    const steps: OfferStep[] = [];
-    for (const event of events) {
-      const label = (event.action || "").trim();
-      const points = Number(event.points) || 0;
-      if (!label || points <= 0) continue;
-      
-      const usd = (offerRewardAmount * points) / totalPoints;
-      steps.push({ label: stripHtml(label), usd });
-    }
-    
-    // If only one step with generic label, don't show steps
-    if (steps.length === 1 && steps[0].label.toLowerCase() === "complete the offer") {
-      return null;
-    }
-    
-    return steps.length > 0 ? steps : null;
-  }
-  
-  // revtoo: events = [{ event_id, event_title, event_payout, event_reward, event_description }]
-  if (providerSlug === "revtoo" && Array.isArray(payload.events)) {
-    const events = payload.events as Array<{
-      event_id?: string;
-      event_title?: string;
-      event_payout?: number;
-      event_reward?: string;
-      event_description?: string;
-    }>;
-    
-    const steps: OfferStep[] = [];
-    
-    for (const event of events) {
-      const label = (event.event_title || "").trim();
-      const payout = Number(event.event_payout) || 0;
-      if (!label || payout <= 0) continue;
-      
-      const usd = payout * share;
-      steps.push({ label: stripHtml(label), usd });
-    }
-    
-    // If only one step with generic label, don't show steps
-    if (steps.length === 1 && steps[0].label.toLowerCase() === "complete the offer") {
-      return null;
-    }
-    
-    return steps.length > 0 ? steps : null;
-  }
-  
-  return null;
-}
+// stripHtml / decodeHtmlEntities / extractStepsFromRawPayload live in ./offer-detail-fields.
 
 const OFFER_CATEGORIES = [
   "App Install",
@@ -992,7 +828,7 @@ export async function buildFeaturedSnapshotOffers(
         supabaseAdmin
           .from("offers")
           .select(
-            "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, offer_providers!inner(name), offer_tasks!left(is_active)" +
+            "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, revenue_share, raw_payload, offer_providers!inner(name, default_revenue_share), offer_tasks!left(is_active)" +
               imageCol(hasImageUrl),
           )
           .in("id", ids)
@@ -1008,7 +844,7 @@ export async function buildFeaturedSnapshotOffers(
     supabaseAdmin
       .from("offers")
       .select(
-        "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, countries, admin_priority, sort_order, is_active, is_featured, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, devices, offer_providers(name), offer_tasks!left(is_active)" +
+        "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, countries, admin_priority, sort_order, is_active, is_featured, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, devices, revenue_share, raw_payload, offer_providers(name, slug, default_revenue_share), offer_tasks!left(is_active)" +
           imageCol(hasImageUrl),
       )
       .eq("source", "manual")
@@ -1135,9 +971,48 @@ export async function buildFeaturedSnapshotOffers(
   const combined: SnapshotOffer[] = [...manualTagged, ...taggedNetworkOffers];
   // Overlay auto-tags for offers that don't have admin-locked tags (also removes _tagsManual /
   // _pushToBottom). Tags are order-independent, so running this pre-shuffle is equivalent.
+  // Auto-tags ("Easy" reads requirements length) and the casino bucket above both run on the
+  // ORIGINAL text, so they are unchanged by the detail fields applied below.
   await applyAutoTags(combined);
+
+  // Detail fields for the instant detail screen, computed once per country build. raw_payload is
+  // read from the build rows only; it never goes into the snapshot.
+  const detailInputs = new Map<string, SnapshotDetailRow>();
+  for (const row of (networkOffersData.data ?? []) as SnapshotDetailRow[]) detailInputs.set(row.id, row);
+  for (const row of (manualRowsData.data ?? []) as SnapshotDetailRow[]) detailInputs.set(row.id, row);
+  for (const item of combined) {
+    const row = detailInputs.get(item.id);
+    if (!row) continue;
+    const providerSlug =
+      (item.provider_id ? slugByProviderId.get(item.provider_id) : null) ??
+      row.offer_providers?.slug ??
+      null;
+    const detail = buildSnapshotDetailFields({
+      providerSlug,
+      rawPayload: row.raw_payload,
+      rewardAmount: Number(row.reward_amount),
+      // Same truthy check as getOfferByIdImpl (0 / null -> provider default share).
+      revenueShare: row.revenue_share ? Number(row.revenue_share) : null,
+      defaultRevenueShare: Number(row.offer_providers?.default_revenue_share ?? 0.6),
+      description: row.description,
+      requirements: row.requirements,
+      notAllowed: row.not_allowed,
+    });
+    Object.assign(item, detail);
+  }
   return combined;
 }
+
+type SnapshotDetailRow = {
+  id: string;
+  reward_amount: number | string;
+  revenue_share?: number | string | null;
+  raw_payload?: unknown;
+  description?: string | null;
+  requirements?: string | null;
+  not_allowed?: string | null;
+  offer_providers?: { slug?: string | null; default_revenue_share?: number | string | null } | null;
+};
 
 /** Offer ids (subset of `ids`) visible in `country`, via visible_offer_ids_for_country (chunked). */
 async function visibleOfferIdsForCountry(ids: string[], country: string): Promise<Set<string>> {
@@ -1504,17 +1379,7 @@ export async function getOfferByIdImpl(
   }
 
   // Extract difficulty from raw_payload (adswedmedia only)
-  let difficulty: string | undefined;
-  if (
-    providerSlug === "adswedmedia" &&
-    offer.raw_payload &&
-    typeof offer.raw_payload === "object"
-  ) {
-    const payload = offer.raw_payload as Record<string, unknown>;
-    if (typeof payload.level === "string" && payload.level.trim()) {
-      difficulty = payload.level.trim();
-    }
-  }
+  const difficulty = extractDifficulty(providerSlug, offer.raw_payload);
 
   // Convert to FeaturedOffer shape
   const featuredOffer: FeaturedOffer = {

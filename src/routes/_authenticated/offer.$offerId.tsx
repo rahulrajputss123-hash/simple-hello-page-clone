@@ -10,6 +10,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/States";
 import { getOfferById } from "@/lib/offers.functions";
 import type { FeaturedOffer } from "@/lib/offers/feed-cache.server";
+import { useAuth } from "@/lib/auth";
+import { fetchOwnOfferClaimState } from "@/lib/offers/claim-status";
 
 export const Route = createFileRoute("/_authenticated/offer/$offerId")({
   component: OfferDetailsPage,
@@ -52,31 +54,42 @@ function OfferDetailsPage() {
   const router = useRouter();
   const navigate = useNavigate();
   const fetchOffer = useServerFn(getOfferById);
+  const userId = useAuth().session?.user.id ?? null;
 
-  // Try to get from cache first (search all featured-feed queries)
+  // Any cached ["featured-feed", *] item that carries the full detail fields (has_detail) renders
+  // immediately. Items without has_detail (text was capped, or an older snapshot) use getOfferById.
   const cachedOffer = queryClient
     .getQueriesData<{ offers: FeaturedOffer[] }>({ queryKey: ["featured-feed"] })
     .flatMap(([_key, data]) => data?.offers ?? [])
-    .find((o) => o.id === offerId);
+    .find((o) => o.id === offerId && o.has_detail === true);
 
+  // Fallback (deep link / push / capped item): the existing server function, with the skeleton.
   const {
-    data: offer,
+    data: fetchedOffer,
     isLoading,
     isError,
-    error,
-    isFetching,
-    fetchStatus,
-    isPlaceholderData,
-    status,
-    dataUpdatedAt,
   } = useQuery({
     queryKey: ["offer", offerId],
     queryFn: () => fetchOffer({ data: { offerId } }),
-    staleTime: 0,
-    refetchOnMount: "always",
-    // Use cached data as placeholder while fetching full details
-    placeholderData: cachedOffer,
+    enabled: !cachedOffer,
+    staleTime: 30_000,
   });
+
+  // Only the user's own claim status refreshes, in the background, from the browser client
+  // (RLS-limited; no server function). Key is under ["offer", offerId] so the existing
+  // invalidations after start / submit / claim also refresh it.
+  const { data: claimState } = useQuery({
+    queryKey: ["offer", offerId, "claim-status", userId],
+    queryFn: () => fetchOwnOfferClaimState(userId!, offerId),
+    enabled: Boolean(cachedOffer && userId),
+    staleTime: 30_000,
+  });
+
+  const offer: FeaturedOffer | undefined = cachedOffer
+    ? claimState
+      ? { ...cachedOffer, ...claimState }
+      : cachedOffer
+    : (fetchedOffer ?? undefined);
 
   const handleBack = () => {
     if (router.history.length > 1) {
@@ -86,7 +99,7 @@ function OfferDetailsPage() {
     }
   };
 
-  if (isLoading) {
+  if (!cachedOffer && isLoading) {
     return (
       <AppShell hideNav>
         <div className="mb-4">

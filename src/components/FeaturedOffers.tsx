@@ -7,8 +7,13 @@ import { track } from "@/lib/analytics/track";
 import { EmptyState, ErrorState } from "@/components/States";
 import { OfferCard } from "@/components/OfferCard";
 import { offerMatchesFilter, type OfferFilter } from "@/components/OfferFilterButton";
-import { getFeaturedFeed, getOfferById } from "@/lib/offers.functions";
+import { getFeaturedFeed } from "@/lib/offers.functions";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAuth } from "@/lib/auth";
+import { readPersistedFeed, writePersistedFeed } from "@/lib/offers/feed-persist";
+import type { FeaturedFeedResult } from "@/lib/offers/feed-cache.server";
+
+type FeedOffer = FeaturedFeedResult["offers"][number];
 
 const INITIAL_RENDER = 18; // First 6 rows of 3
 const LOAD_MORE = 18; // Append 6 more rows each time
@@ -26,15 +31,37 @@ export function FeaturedOffers({
   filter?: OfferFilter;
 }) {
   const fetchFeed = useServerFn(getFeaturedFeed);
-  const fetchOffer = useServerFn(getOfferById);
   const queryClient = useQueryClient();
+  const userId = useAuth().session?.user.id ?? null;
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, refetch, dataUpdatedAt } = useQuery({
     queryKey: ["featured-feed", scope],
     queryFn: () => fetchFeed({ data: { scope } }),
     staleTime: 5 * 60 * 1000, // 5 minutes
     gcTime: 10 * 60 * 1000,
   });
+
+  // Restore the last feed saved on this device for this user (<= 24 h old) as soon as the user id
+  // is known. Equivalent to initialData + initialDataUpdatedAt = savedAt: it only fills an empty
+  // cache, and the old updatedAt keeps the normal background refetch. (The auth session is null
+  // on the first render, so a mount-time initialData would never see the user id.)
+  const restoredAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!userId) return;
+    const key = ["featured-feed", scope];
+    if (queryClient.getQueryData(key)) return;
+    const saved = readPersistedFeed<FeedOffer>(scope, userId);
+    if (!saved) return;
+    restoredAt.current = saved.savedAt;
+    queryClient.setQueryData(key, { country: saved.country, offers: saved.offers }, { updatedAt: saved.savedAt });
+  }, [queryClient, scope, userId]);
+
+  // Persist successful fetches (never the restored copy). Throttled to 1 write / 10 s per scope.
+  useEffect(() => {
+    if (!data?.offers || !userId) return;
+    if (restoredAt.current !== null && dataUpdatedAt === restoredAt.current) return;
+    writePersistedFeed(scope, userId, { country: data.country, offers: data.offers });
+  }, [data, dataUpdatedAt, scope, userId]);
 
   useEffect(() => {
     if (data?.offers) {
@@ -81,25 +108,6 @@ export function FeaturedOffers({
       }
     }
   }, [scope, queryClient, fetchFeed]);
-
-  // Prefetch detail data for visible offers when feed loads (cap at 12)
-  useEffect(() => {
-    if (!data?.offers?.length) return;
-
-    const offersToPrefetch = data.offers.slice(0, Math.min(12, data.offers.length));
-    
-    offersToPrefetch.forEach((offer) => {
-      // Skip if already cached
-      const existingData = queryClient.getQueryData(["offer", offer.id]);
-      if (existingData) return;
-
-      queryClient.prefetchQuery({
-        queryKey: ["offer", offer.id],
-        queryFn: () => fetchOffer({ data: { offerId: offer.id } }),
-        staleTime: 0,
-      });
-    });
-  }, [data?.offers, queryClient, fetchOffer]);
 
   // Progressive loading with IntersectionObserver
   useEffect(() => {
@@ -164,19 +172,7 @@ export function FeaturedOffers({
     <>
       <ul className="grid grid-cols-3 gap-3" data-testid="featured-offers-list">
         {visibleOffers.map((offer, index) => {
-          const handlePrefetch = () => {
-            // Skip if already cached
-            const existingData = queryClient.getQueryData(["offer", offer.id]);
-            if (existingData) return;
-
-            // Prefetch full offer details
-            queryClient.prefetchQuery({
-              queryKey: ["offer", offer.id],
-              queryFn: () => fetchOffer({ data: { offerId: offer.id } }),
-              staleTime: 0,
-            });
-          };
-          
+          // Detail screen renders from this cached feed item; no per-card getOfferById prefetch.
           return (
             <OfferCard
               key={offer.id}
@@ -192,7 +188,6 @@ export function FeaturedOffers({
               claim_status={offer.claim_status}
               isEager={index < 6}
               isPriority={index < 3}
-              onPrefetch={handlePrefetch}
             />
           );
         })}
