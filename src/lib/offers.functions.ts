@@ -232,7 +232,11 @@ export const updateFeedSettings = createServerFn({ method: "POST" })
     const { requireRole } = await import("./admin-audit.server");
     await requireRole(context.userId, ["admin"]);
     const { updateFeedSettingsImpl } = await import("./offers/feed-settings.server");
-    return updateFeedSettingsImpl(data);
+    const result = await updateFeedSettingsImpl(data);
+    // Feed settings change the stored lists: expire snapshots (stale served until rebuild).
+    const { clearAssembledCache } = await import("./offers/feed-cache.server");
+    await clearAssembledCache();
+    return result;
   }));
 
 /** Admin: update per-network automation config (enable, max offers, ranking weight). */
@@ -260,7 +264,11 @@ export const updateNetworkFeedSettings = createServerFn({ method: "POST" })
     const { requireRole } = await import("./admin-audit.server");
     await requireRole(context.userId, ["admin"]);
     const { updateNetworkFeedSettingsImpl } = await import("./offers/feed-settings.server");
-    return updateNetworkFeedSettingsImpl(data);
+    const result = await updateNetworkFeedSettingsImpl(data);
+    // Network enable/weight changes affect every country's list: expire snapshots.
+    const { clearAssembledCache } = await import("./offers/feed-cache.server");
+    await clearAssembledCache();
+    return result;
   }));
 
 /** Admin: manually refresh one network's feed for a country (defaults to the default country). */

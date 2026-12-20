@@ -69,6 +69,8 @@ async function handle(request: Request) {
         processed: 0,
         skippedLocked: 0,
         skippedBudget: 0,
+        snapshotsBuilt: 0,
+        snapshotsSkipped: 0,
         durationMs: Date.now() - startedAt,
       },
       { status: 500 },

@@ -258,7 +258,7 @@ export async function upsertManualOfferImpl(input: ManualOfferInput) {
 
     // Clear assembled cache so changes show immediately
     const { clearAssembledCache } = await import("./feed-cache.server");
-    clearAssembledCache();
+    await clearAssembledCache();
 
     return data;
   }
@@ -272,7 +272,7 @@ export async function upsertManualOfferImpl(input: ManualOfferInput) {
 
   // Clear assembled cache so new offer shows immediately
   const { clearAssembledCache } = await import("./feed-cache.server");
-  clearAssembledCache();
+  await clearAssembledCache();
 
   return data;
 }
@@ -291,7 +291,7 @@ export async function deleteManualOfferImpl(id: string) {
 
     // Clear assembled cache
     const { clearAssembledCache } = await import("./feed-cache.server");
-    clearAssembledCache();
+    await clearAssembledCache();
 
     return { deleted: false, deactivated: true };
   }
@@ -300,7 +300,7 @@ export async function deleteManualOfferImpl(id: string) {
 
   // Clear assembled cache
   const { clearAssembledCache } = await import("./feed-cache.server");
-  clearAssembledCache();
+  await clearAssembledCache();
 
   return { deleted: true, deactivated: false };
 }
@@ -371,7 +371,7 @@ export async function updateOfferControlsImpl(input: {
 
   // Clear assembled cache so changes show immediately
   const { clearAssembledCache } = await import("./feed-cache.server");
-  clearAssembledCache();
+  await clearAssembledCache();
 
   return { ok: true };
 }
