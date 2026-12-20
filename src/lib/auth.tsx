@@ -7,6 +7,7 @@ import type { Tables } from "@/integrations/supabase/types";
 import { getDeviceId } from "@/lib/ads";
 import { ensureProfile } from "@/lib/coinquest.functions";
 import { safeStorage } from "@/lib/safe-storage";
+import { clearPersistedFeeds } from "@/lib/offers/feed-persist";
 
 export type Profile = Tables<"profiles">;
 
@@ -43,7 +44,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         queryClient.invalidateQueries({ queryKey: ["profile"] });
         queryClient.invalidateQueries({ queryKey: ["roles"] });
       }
-      if (event === "SIGNED_OUT") queryClient.clear();
+      if (event === "SIGNED_OUT") {
+        queryClient.clear();
+        clearPersistedFeeds();
+      }
     });
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
@@ -114,5 +118,6 @@ export function useAuth() {
 export async function signOutEverywhere(queryClient: ReturnType<typeof useQueryClient>) {
   await queryClient.cancelQueries();
   queryClient.clear();
+  clearPersistedFeeds();
   await supabase.auth.signOut();
 }
