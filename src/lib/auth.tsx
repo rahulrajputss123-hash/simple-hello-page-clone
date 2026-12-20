@@ -8,6 +8,7 @@ import { getDeviceId } from "@/lib/ads";
 import { ensureProfile } from "@/lib/coinquest.functions";
 import { safeStorage } from "@/lib/safe-storage";
 import { clearPersistedFeeds } from "@/lib/offers/feed-persist";
+import { clearTimezoneSync } from "@/lib/timezone-sync";
 
 export type Profile = Tables<"profiles">;
 
@@ -47,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === "SIGNED_OUT") {
         queryClient.clear();
         clearPersistedFeeds();
+        clearTimezoneSync();
       }
     });
     supabase.auth.getSession().then(({ data }) => {
@@ -119,5 +121,6 @@ export async function signOutEverywhere(queryClient: ReturnType<typeof useQueryC
   await queryClient.cancelQueries();
   queryClient.clear();
   clearPersistedFeeds();
+  clearTimezoneSync();
   await supabase.auth.signOut();
 }

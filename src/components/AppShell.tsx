@@ -6,7 +6,8 @@ import { useCountUp } from "@/hooks/useCountUp";
 import { formatMoney } from "@/lib/coinquest";
 import { avatarById } from "@/lib/onboarding/premium";
 import { supabase } from "@/integrations/supabase/client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { BottomNav } from "./BottomNav";
 import { RoleSwitcher } from "./marketplace/RoleSwitcher";
 import { useRole } from "@/lib/marketplace/role";
@@ -84,6 +85,9 @@ export function AppHeader({ subtitle, home = false }: { subtitle?: string; home?
   const isAdvertiserRoute = location.pathname.startsWith("/advertiser");
   const showCampaignBalance = isAdvertiserRoute;
 
+  // Unread count: refetch on window focus and every 90 s while the tab is visible only.
+  // AppShell remounts on every page, so mount alone must not refetch (refetchOnMount: false);
+  // the first load still fetches because there is no cached data yet.
   const unread = useQuery({
     queryKey: ["notifications-unread", session?.user.id],
     enabled: Boolean(session),
@@ -94,7 +98,25 @@ export function AppHeader({ subtitle, home = false }: { subtitle?: string; home?
         .eq("is_read", false);
       return count ?? 0;
     },
+    staleTime: 90_000,
+    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: 90_000,
+    refetchIntervalInBackground: false,
   });
+
+  // The user's own actions (offer submit/proof, withdrawal request, quest/task credit, ...) are
+  // mutations whose server side may insert a notification. Refresh the badge after any successful
+  // mutation instead of polling faster. Observes the shared mutation cache; no action code changed.
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!session) return;
+    return queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === "updated" && event.action.type === "success") {
+        void queryClient.invalidateQueries({ queryKey: ["notifications-unread"] });
+      }
+    });
+  }, [queryClient, session]);
 
   const firstName = (profile?.name ?? "").trim().split(/\s+/)[0] || "there";
   void subtitle;
