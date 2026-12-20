@@ -23,6 +23,7 @@ import {
   startVideoStep,
 } from "@/lib/quests.functions";
 import { formatLockReason } from "@/lib/lock-state";
+import { syncTimezoneIfChanged } from "@/lib/timezone-sync";
 import { isNativePlatform } from "@/lib/platform";
 import { useActiveTime } from "@/contexts/ActiveTimeContext";
 import { ActiveTimeStillHereDialog } from "@/components/ActiveTimeStillHereDialog";
@@ -120,18 +121,8 @@ export function StarterQuests() {
   useEffect(() => {
     if (!session) return;
 
-    const detectAndUpdateTimezone = async () => {
-      try {
-        const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        if (browserTimezone) {
-          await setTimezone({ data: { timezone: browserTimezone } });
-        }
-      } catch (err) {
-        console.error("[timezone] Failed to detect/update:", err);
-      }
-    };
-
-    detectAndUpdateTimezone();
+    // Only when the timezone changed since the last value sent from this device (or after login).
+    void syncTimezoneIfChanged(session.user.id, (timezone) => setTimezone({ data: { timezone } }));
   }, [session?.user.id]); // Only run once per user
 
   // Initialize check-in sessions after quests load

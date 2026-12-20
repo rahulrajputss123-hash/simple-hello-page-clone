@@ -56,28 +56,37 @@ function canFetchNetwork(network: SurveyNetwork, settings: Awaited<ReturnType<ty
   }
 }
 
+const SURVEY_INVENTORY_LOG_WINDOW_MS = 30 * 60 * 1000;
+/** Per-instance guard so parallel/repeat fetches on one instance skip the DB check entirely. */
+const _surveyInventoryLoggedAt = new Map<string, number>();
+
 /**
  * Log survey inventory to automation_logs for analytics.
- * Throttled to one log per user per 10 minutes.
+ * ONE row per fetch with every network's count (previously one row per network, written in
+ * parallel, which defeated the throttle). At most one row per user per 30 minutes.
  */
 async function logSurveyInventory(params: {
   userId: string;
   country: string;
-  network: "cpxresearch" | "theoremreach" | "timewall";
-  count: number;
   hasProfile: boolean;
-  reason?: string;
+  networks: Array<{ network: SurveyNetwork; count: number; reason?: string }>;
 }): Promise<void> {
   try {
-    // Check if we've logged for this user in the last 10 minutes
-    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-    
+    const now = Date.now();
+    const lastLocal = _surveyInventoryLoggedAt.get(params.userId) ?? 0;
+    if (now - lastLocal < SURVEY_INVENTORY_LOG_WINDOW_MS) return;
+    // Claim the window on this instance before any await, so concurrent calls do not both insert.
+    _surveyInventoryLoggedAt.set(params.userId, now);
+    if (_surveyInventoryLoggedAt.size > 5000) _surveyInventoryLoggedAt.clear();
+
+    // Other instances: check the DB for a row in the last 30 minutes.
+    const windowStart = new Date(now - SURVEY_INVENTORY_LOG_WINDOW_MS).toISOString();
     const { data: recentLog } = await supabaseAdmin
       .from("automation_logs")
       .select("id")
       .eq("event_type", "survey_inventory")
       .eq("user_id", params.userId)
-      .gte("created_at", tenMinutesAgo)
+      .gte("created_at", windowStart)
       .limit(1)
       .maybeSingle();
 
@@ -89,14 +98,10 @@ async function logSurveyInventory(params: {
     // Insert log entry
     const context: Record<string, any> = {
       country: params.country,
-      network: params.network,
-      count: params.count,
       has_profile: params.hasProfile,
+      total: params.networks.reduce((sum, n) => sum + n.count, 0),
+      networks: params.networks.map((n) => (n.reason ? n : { network: n.network, count: n.count })),
     };
-
-    if (params.reason) {
-      context.reason = params.reason;
-    }
 
     await supabaseAdmin
       .from("automation_logs")
@@ -253,17 +258,19 @@ export async function fetchSurveyFeed(params: SurveyFeedParams): Promise<SurveyF
       count: result.surveys.length,
       reason: result.reason,
     });
+  }
 
-    // Log inventory for analytics (throttled to once per 10 minutes per user)
-    void logSurveyInventory({
-      userId: params.userId,
-      country: params.countryCode,
+  // Log inventory for analytics: one row for all networks, at most once per 30 min per user.
+  void logSurveyInventory({
+    userId: params.userId,
+    country: params.countryCode,
+    hasProfile: params.profile !== null,
+    networks: results.map((result) => ({
       network: result.network,
       count: result.surveys.length,
-      hasProfile: params.profile !== null,
-      reason: result.surveys.length === 0 ? result.reason : undefined,
-    });
-  }
+      ...(result.surveys.length === 0 && result.reason ? { reason: result.reason } : {}),
+    })),
+  });
 
   // Don't cache empty or failed results
   const hasData = allSurveys.length > 0 || networks.some(n => n.ok);

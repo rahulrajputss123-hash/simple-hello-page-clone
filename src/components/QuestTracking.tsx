@@ -8,6 +8,7 @@ import { useCheckinHeartbeat } from "@/hooks/useCheckinHeartbeat";
 import { getActiveTimeQuestKey, updateUserTimezone } from "@/lib/quests.functions";
 import { ActiveTimeStillHereDialog } from "@/components/ActiveTimeStillHereDialog";
 import { toast } from "sonner";
+import { syncTimezoneIfChanged } from "@/lib/timezone-sync";
 
 /**
  * Global quest tracking component that mounts tracking hooks for:
@@ -31,23 +32,11 @@ export function QuestTracking() {
 
   console.log("[QuestTracking] Component mounted - tracking hooks active");
 
-  // Detect and update browser timezone on first load
+  // Send the browser timezone only when it changed since the last value sent from this device
+  // (and once after login). Quest logic is unchanged; the server still validates and limits it.
   useEffect(() => {
     if (!session) return;
-
-    const detectAndUpdateTimezone = async () => {
-      try {
-        const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        if (browserTimezone) {
-          console.log("[QuestTracking] Updating user timezone to:", browserTimezone);
-          await setTimezone({ data: { timezone: browserTimezone } });
-        }
-      } catch (err) {
-        console.error("[QuestTracking] Failed to detect/update timezone:", err);
-      }
-    };
-
-    detectAndUpdateTimezone();
+    void syncTimezoneIfChanged(session.user.id, (timezone) => setTimezone({ data: { timezone } }));
   }, [session?.user.id]);
 
   // Get active time quest key if user has one in progress
