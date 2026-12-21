@@ -35,6 +35,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { payReferralMilestone } from "@/lib/coinquest.server";
 import { settleOfferClaimRpc } from "@/lib/wallet/rpc.server";
 import { logAutomation } from "@/lib/automation/logs.server";
+import { creditAdditionalOfferEvent, isUserOfferConflict } from "./multi-event-credit.server";
 
 export type ToroxPostbackResult = {
   ok: boolean;
@@ -441,6 +442,39 @@ export async function processToroxPostback(
     .maybeSingle();
 
   if (claimInsert.error || !claimInsert.data) {
+    // Later event of a multi-event offer: the user already has the (approved) claim for this
+    // offer, so the insert hits UNIQUE (user_id, offer_id). Credit the event once to the wallet
+    // instead of silently answering "duplicate" (that dropped every event after the first).
+    if (isMultiEvent && isUserOfferConflict(claimInsert.error)) {
+      const extra = await creditAdditionalOfferEvent({
+        provider: "torox",
+        logSource: "torox_feed_postback",
+        userId,
+        offerId: offer.id,
+        offerTitle: offer.title,
+        dedupKey,
+        reward,
+        requiresManualReview,
+        context: { externalOfferId, conversionId, event: event || null, sourceIp },
+      });
+      if (extra.handled) {
+        return extra.ok
+          ? { ok: true, status: extra.status, reward: extra.reward, claimId: extra.claimId }
+          : { ok: false, status: "rejected", reason: extra.reason };
+      }
+    }
+    if (claimInsert.error && !isUserOfferConflict(claimInsert.error) && claimInsert.error.code !== "23505") {
+      // Not a uniqueness collision: a real DB error. Log it and let the network retry.
+      await logAutomation({
+        eventType: "sdk_postback",
+        status: "error",
+        source: "torox_feed_postback",
+        userId,
+        message: `torox claim insert failed: ${claimInsert.error.message}`,
+        context: { dedupKey, externalOfferId },
+      });
+      return { ok: false, status: "rejected", reason: "claim_insert_failed" };
+    }
     // Unique constraint collision = concurrent duplicate
     return { ok: true, status: "duplicate", reason: "duplicate" };
   }
