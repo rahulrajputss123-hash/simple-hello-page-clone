@@ -6,6 +6,7 @@ import { track } from "@/lib/analytics/track";
 import { OfferTagRow, type OfferTag } from "@/components/OfferTagRow";
 import { formatReward } from "@/lib/format-reward";
 import { offerDisplayBadge } from "@/lib/offers/display-badge";
+import { providerLogoUrl } from "@/lib/offers/provider-logos";
 
 interface OfferCardProps {
   id: string;
@@ -13,6 +14,8 @@ interface OfferCardProps {
   description: string;
   reward_amount: number;
   image_url: string | null;
+  /** Used for the provider-logo fallback when the offer has no image. */
+  provider_slug?: string | null;
   tags: OfferTag[] | null;
   is_limited_deal: boolean;
   display_price: string | null;
@@ -34,6 +37,7 @@ export const OfferCard = memo(function OfferCard({
   description,
   reward_amount,
   image_url,
+  provider_slug,
   tags,
   is_limited_deal,
   display_price,
@@ -45,13 +49,13 @@ export const OfferCard = memo(function OfferCard({
 }: OfferCardProps) {
   const [broken, setBroken] = useState(false);
   const handleImageError = useCallback(() => setBroken(true), []);
+  const [logoBroken, setLogoBroken] = useState(false);
+  const handleLogoError = useCallback(() => setLogoBroken(true), []);
   const showImage = Boolean(image_url) && !broken;
-
-  // Generate optimized image URL if from Supabase Storage
-  const imageSrc =
-    image_url && image_url.includes("supabase.co/storage")
-      ? `${image_url}?width=360&quality=70`
-      : image_url;
+  // Images on our Storage are already 360 px WEBP thumbnails (converted server-side), so the URL
+  // is used as-is; the old ?width=360&quality=70 had no effect on /object/public/ URLs.
+  const imageSrc = image_url;
+  const logoSrc = !showImage && !logoBroken ? providerLogoUrl(provider_slug) : null;
 
   const displayBadge = offerDisplayBadge({ display_price, display_percent });
 
@@ -98,6 +102,18 @@ export const OfferCard = memo(function OfferCard({
               onError={handleImageError}
               className="size-full object-cover transition-transform duration-300"
             />
+          ) : logoSrc ? (
+            <span className="grid size-full place-items-center bg-background-alt p-6">
+              <img
+                src={logoSrc}
+                alt=""
+                aria-hidden
+                loading={isEager ? "eager" : "lazy"}
+                decoding="async"
+                onError={handleLogoError}
+                className="max-h-full max-w-full object-contain"
+              />
+            </span>
           ) : (
             <span className="grid size-full place-items-center bg-jade-gradient text-primary-foreground">
               <Gift className="size-7" />

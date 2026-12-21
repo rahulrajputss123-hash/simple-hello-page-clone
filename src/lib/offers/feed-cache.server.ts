@@ -2,7 +2,13 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { waitUntil } from "@vercel/functions";
 
 import { getAdapter } from "./registry.server";
-import { materializeInlineOfferImages } from "./image-upload.server";
+import {
+  convertImageBatch,
+  isOwnStorageUrl,
+  loadImageBackfillCandidates,
+  materializeInlineOfferImages,
+  type ImageConversionCandidate,
+} from "./image-upload.server";
 import { computeUserReward, type NormalizedOffer, type OfferProvider } from "./provider-types";
 import {
   getFeedSettingsImpl,
@@ -408,6 +414,7 @@ async function refreshProviderCountry(
   const writeCpu = cpuMark();
 
   let cached: CachedOffer[] = [];
+  const newImageCandidates: ImageConversionCandidate[] = [];
   if (limited.length) {
     const hasImageUrl = await offersHasImageUrl();
     // ONE lookup of the existing rows for exactly these external ids (was: an image_url lookup
@@ -442,11 +449,15 @@ async function refreshProviderCountry(
         // is already stored. That last fallback matters — this is a bulk upsert, so
         // image_url is written for every row, and without it a sync where the feed
         // has no image would null out a previously uploaded one.
-        const imageUrl =
-          imageUrlFromIcon(o.icon) ??
-          uploadedImages.get(o.externalOfferId) ??
-          storedImages.get(o.externalOfferId) ??
-          null;
+        // Exception: a thumbnail we already converted onto our Storage is kept, otherwise every
+        // refresh would put the full-size provider URL back.
+        const stored = storedImages.get(o.externalOfferId);
+        const imageUrl = isOwnStorageUrl(stored)
+          ? stored!
+          : (imageUrlFromIcon(o.icon) ??
+            uploadedImages.get(o.externalOfferId) ??
+            stored ??
+            null);
         row["image_url"] = imageUrl;
       }
       // Strip category/tags if admin has manually set them
@@ -466,6 +477,20 @@ async function refreshProviderCountry(
         .select("id, external_offer_id, title, reward_amount, network_payout");
       if (error) throw error;
       upserted.push(...((data ?? []) as typeof upserted));
+    }
+    // New offers (not in the DB before this refresh) with a hot-linked image: converted at the end
+    // of this refresh, cron only (metrics is only passed by the cron), bounded, never fatal.
+    if (metrics) {
+      const idByExternal = new Map(upserted.map((r) => [r.external_offer_id, r.id]));
+      for (const row of rows) {
+        if (newImageCandidates.length >= SYNC_IMAGE_LIMIT) break;
+        const externalId = row["external_offer_id"] as string | undefined;
+        const url = row["image_url"] as string | null | undefined;
+        if (!externalId || existing.has(externalId) || !url || isOwnStorageUrl(url)) continue;
+        if (!/^https:\/\//i.test(url)) continue;
+        const id = idByExternal.get(externalId);
+        if (id) newImageCandidates.push({ id, imageUrl: url, failCount: 0, providerSlug: provider.slug });
+      }
     }
     cached = (upserted ?? []).map((r) => ({
       id: r.id,
@@ -511,6 +536,25 @@ async function refreshProviderCountry(
   if (metrics) {
     metrics.dbRoundTrips++;
     metrics.dbWriteCpuMs += cpuSince(writeCpu);
+  }
+
+  // Image step LAST: the refresh is already saved, so this can never fail or undo it.
+  if (metrics && newImageCandidates.length) {
+    try {
+      const stats = await withTimeout(
+        convertImageBatch(newImageCandidates, {
+          concurrency: IMAGE_CONCURRENCY,
+          stopStartingAt: Date.now() + SYNC_IMAGE_BUDGET_MS - 8_000,
+        }),
+        SYNC_IMAGE_BUDGET_MS,
+        "sync image step timed out",
+      );
+      metrics.imagesConverted += stats.converted;
+      metrics.imagesFailed += stats.failed;
+      metrics.imagesCpuMs += stats.cpuMs;
+    } catch (err) {
+      console.warn(`[feed-cache] image step skipped for ${provider.slug} ${country}:`, err instanceof Error ? err.message : err);
+    }
   }
 
   const refreshDuration = Date.now() - refreshStartTime;
@@ -584,7 +628,20 @@ async function loadExistingOffers(
  * cron running CRON_CONCURRENCY tasks at once, a phase's delta also includes CPU used by the
  * other tasks while it was awaiting, so the per-phase numbers overlap; `totalCpuMs` is exact.
  */
-export type RefreshMetrics = { fetchCpuMs: number; dbWriteCpuMs: number; dbRoundTrips: number };
+export type RefreshMetrics = {
+  fetchCpuMs: number;
+  dbWriteCpuMs: number;
+  dbRoundTrips: number;
+  imagesConverted: number;
+  imagesFailed: number;
+  imagesCpuMs: number;
+};
+
+/** Max new-offer images converted inside one provider-country refresh (cron only). */
+const SYNC_IMAGE_LIMIT = 10;
+/** Hard cap on the time a refresh spends on its image step. */
+const SYNC_IMAGE_BUDGET_MS = 10_000;
+const IMAGE_CONCURRENCY = 2;
 
 type CpuMark = ReturnType<typeof process.cpuUsage> | null;
 function cpuMark(): CpuMark {
@@ -1567,7 +1624,15 @@ export type FeedRefreshSummary = {
   cpu: { fetchParseMs: number; dbWritesMs: number; snapshotsMs: number; totalMs: number };
   /** Supabase calls made inside provider refreshes (lookup, upserts, availability, cache row). */
   dbRoundTrips: number;
+  imagesConverted: number;
+  imagesFailed: number;
+  /** process.cpuUsage() delta around the image work only (sync step + backfill), ms. */
+  imagesCpuMs: number;
 };
+
+/** Image backfill per cron run: max images, and the start-budget it needs to begin. */
+const IMAGE_BACKFILL_LIMIT = 20;
+const IMAGE_BACKFILL_MIN_REMAINING_MS = 20_000;
 
 /**
  * Vercel kills the function at 300 s ("Task timed out after 300 seconds"). Before, only the
@@ -1629,9 +1694,19 @@ export async function refreshAllFeedsImpl(
     durationMs: 0,
     cpu: { fetchParseMs: 0, dbWritesMs: 0, snapshotsMs: 0, totalMs: 0 },
     dbRoundTrips: 0,
+    imagesConverted: 0,
+    imagesFailed: 0,
+    imagesCpuMs: 0,
   };
   const totalCpu = cpuMark();
-  const metrics: RefreshMetrics = { fetchCpuMs: 0, dbWriteCpuMs: 0, dbRoundTrips: 0 };
+  const metrics: RefreshMetrics = {
+    fetchCpuMs: 0,
+    dbWriteCpuMs: 0,
+    dbRoundTrips: 0,
+    imagesConverted: 0,
+    imagesFailed: 0,
+    imagesCpuMs: 0,
+  };
   let snapshotCpuMs = 0;
   const round = (n: number) => Math.round(n * 10) / 10;
   const finish = () => {
@@ -1643,12 +1718,16 @@ export async function refreshAllFeedsImpl(
       totalMs: round(cpuSince(totalCpu)),
     };
     summary.dbRoundTrips = metrics.dbRoundTrips;
+    summary.imagesConverted = metrics.imagesConverted;
+    summary.imagesFailed = metrics.imagesFailed;
+    summary.imagesCpuMs = Math.round(metrics.imagesCpuMs * 10) / 10;
     console.log(
       `[refreshAllFeedsImpl] run: processed=${summary.processed} refreshed=${summary.refreshed.length} ` +
         `errors=${summary.errors.length} skippedLocked=${summary.skippedLocked} skippedBudget=${summary.skippedBudget} ` +
         `snapshots=${summary.snapshotsBuilt} durationMs=${summary.durationMs} dbRoundTrips=${summary.dbRoundTrips} ` +
         `cpuMs total=${summary.cpu.totalMs} fetchParse=${summary.cpu.fetchParseMs} dbWrites=${summary.cpu.dbWritesMs} ` +
-        `snapshots=${summary.cpu.snapshotsMs}`,
+        `snapshots=${summary.cpu.snapshotsMs} images converted=${summary.imagesConverted} ` +
+        `failed=${summary.imagesFailed} cpuMs=${summary.imagesCpuMs}`,
     );
     return summary;
   };
@@ -1775,6 +1854,24 @@ export async function refreshAllFeedsImpl(
         `[refreshAllFeedsImpl] snapshot build failed for ${country}:`,
         err instanceof Error ? err.message : err,
       );
+    }
+  }
+
+  // Image backfill: LAST priority, after every provider refresh and snapshot of this run. Starts
+  // only with >= 20 s of the 240 s start budget left; no new image starts once it is gone.
+  const remaining = CRON_TIME_BUDGET_MS - (Date.now() - startedAt);
+  if (remaining >= IMAGE_BACKFILL_MIN_REMAINING_MS) {
+    try {
+      const candidates = await loadImageBackfillCandidates(IMAGE_BACKFILL_LIMIT);
+      const stats = await convertImageBatch(candidates, {
+        concurrency: IMAGE_CONCURRENCY,
+        stopStartingAt: startedAt + CRON_TIME_BUDGET_MS,
+      });
+      metrics.imagesConverted += stats.converted;
+      metrics.imagesFailed += stats.failed;
+      metrics.imagesCpuMs += stats.cpuMs;
+    } catch (err) {
+      console.error("[refreshAllFeedsImpl] image backfill failed:", err instanceof Error ? err.message : err);
     }
   }
   return finish();

@@ -21,6 +21,7 @@ import { requestProofUploadUrl, trackOfferClick } from "@/lib/offers.functions";
 import { useViewedOffer } from "@/lib/viewed-offer";
 import { useOfferActions, type OfferActionData } from "@/lib/offers/useOfferActions";
 import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
+import { providerLogoUrl } from "@/lib/offers/provider-logos";
 
 /**
  * Offer details view supporting 3 types:
@@ -136,6 +137,8 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [showAllSteps, setShowAllSteps] = useState(false);
   const showImage = Boolean(offer?.image_url) && !brokenImages[offer?.id ?? ""];
+  // No offer image: provider logo (if we have one), else the gift icon.
+  const logoSrc = !showImage && !brokenImages["logo:" + (offer?.id ?? "")] ? providerLogoUrl(offer?.provider_slug) : null;
 
   const notAllowed = (offer?.not_allowed ?? "").trim() || DEFAULT_NOT_ALLOWED;
   const hasClickUrl = Boolean(offer?.click_url?.trim());
@@ -372,11 +375,21 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
               src={offer!.image_url!}
               alt=""
               aria-hidden
-              loading="lazy"
+              loading="eager"
               decoding="async"
               onError={() => setBrokenImages((b) => ({ ...b, [offer!.id]: true }))}
               className="size-full object-cover"
               data-testid="offer-details-image"
+            />
+          ) : logoSrc ? (
+            <img
+              src={logoSrc}
+              alt=""
+              aria-hidden
+              loading="eager"
+              decoding="async"
+              onError={() => setBrokenImages((b) => ({ ...b, ["logo:" + offer!.id]: true }))}
+              className="size-full object-contain p-2"
             />
           ) : (
             <Gift className="size-7 text-primary" data-testid="offer-details-icon" />
