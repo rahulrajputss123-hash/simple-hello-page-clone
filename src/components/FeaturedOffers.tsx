@@ -181,6 +181,7 @@ export function FeaturedOffers({
               description={offer.description}
               reward_amount={offer.reward_amount}
               image_url={offer.image_url}
+              provider_slug={offer.provider_slug}
               tags={offer.tags}
               is_limited_deal={offer.is_limited_deal}
               display_price={offer.display_price}
