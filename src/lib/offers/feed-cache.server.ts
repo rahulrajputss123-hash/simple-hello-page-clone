@@ -2,7 +2,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { waitUntil } from "@vercel/functions";
 
 import { getAdapter } from "./registry.server";
-import { existingOfferImageUrls, materializeInlineOfferImages } from "./image-upload.server";
+import { materializeInlineOfferImages } from "./image-upload.server";
 import { computeUserReward, type NormalizedOffer, type OfferProvider } from "./provider-types";
 import {
   getFeedSettingsImpl,
@@ -263,27 +263,11 @@ async function updateOfferCountryAvailability(
   providerSlug: string,
   requestedCountry: string,
   normalizedOffers: NormalizedOffer[],
-  upsertedDbOffers: Array<{ id: string; external_offer_id: string | null }>
+  upsertedDbOffers: Array<{ id: string; external_offer_id: string | null }>,
+  metrics?: RefreshMetrics,
 ): Promise<void> {
-  if (!upsertedDbOffers.length) {
-    // If no offers were upserted, clean up old availability for this provider+country
-    await withDbRetry("availability clear", () =>
-      supabaseAdmin
-        .from("offer_country_availability")
-        .delete()
-        .eq("provider_id", providerId)
-        .eq("country", requestedCountry),
-    );
-    return;
-  }
-
-  const now = new Date().toISOString();
-  const rows: Array<{
-    offer_id: string;
-    country: string;
-    provider_id: string;
-    last_seen_at: string;
-  }> = [];
+  const offerIds: string[] = [];
+  const countries: string[] = [];
 
   // Build map of externalOfferId -> dbId for quick lookup
   const externalIdToDbId = new Map<string, string>();
@@ -298,98 +282,46 @@ async function updateOfferCountryAvailability(
     const dbId = externalIdToDbId.get(normalizedOffer.externalOfferId);
     if (!dbId) continue; // Shouldn't happen, but be defensive
 
-    const countries = normalizedOffer.countries ?? [];
-    
-    if (countries.length > 0) {
+    const offerCountries = normalizedOffer.countries ?? [];
+
+    if (offerCountries.length > 0) {
       // Provider returned per-offer country data - use it
-      for (const countryCode of countries) {
+      for (const countryCode of offerCountries) {
         // Skip "all" marker - empty array means global, not literal "all" country
         if (countryCode.toLowerCase() === "all") continue;
-        
-        rows.push({
-          offer_id: dbId,
-          country: countryCode.toUpperCase(),
-          provider_id: providerId,
-          last_seen_at: now,
-        });
+        offerIds.push(dbId);
+        countries.push(countryCode.toUpperCase());
       }
-    } else {
-      // Empty countries array means offer is globally available (no geo-restriction)
-      // For AdBlueMedia specifically: API doesn't provide country field, so we assume
-      // the requested country. This is a fallback assumption and may not be accurate.
-      if (providerSlug === "adbluemedia") {
-        // AdBlueMedia assumption: requested country is assumed since API has no country field
-        rows.push({
-          offer_id: dbId,
-          country: requestedCountry.toUpperCase(),
-          provider_id: providerId,
-          last_seen_at: now,
-        });
-      }
-      // For other providers: empty array means global offer, no row written
-      // (absence in offer_country_availability = available everywhere)
+    } else if (providerSlug === "adbluemedia") {
+      // Empty countries array means offer is globally available (no geo-restriction).
+      // AdBlueMedia's API has no country field, so the requested country is assumed
+      // (fallback assumption, may not be accurate).
+      offerIds.push(dbId);
+      countries.push(requestedCountry.toUpperCase());
     }
+    // For other providers: empty array means global offer, no row written
+    // (absence in offer_country_availability = available everywhere)
   }
 
-  // Upsert in chunks; each chunk retried with backoff. A failed chunk is logged and skipped so
-  // one ECONNRESET never aborts the refresh (availability is supplementary data).
-  let failedChunks = 0;
-  for (const part of chunk(rows, AVAILABILITY_CHUNK)) {
-    const ok = await withDbRetry("availability upsert", () =>
-      supabaseAdmin
-        .from("offer_country_availability")
-        .upsert(part as never, { onConflict: "offer_id,country" }),
-    );
-    if (!ok) failedChunks++;
+  // ONE round trip: upsert every (offer, country) pair and delete the (provider, requestedCountry)
+  // rows whose offer is not in this refresh, in one transaction (upsert_offer_country_availability,
+  // migration 20270921000000). An empty refresh (no offers) clears the provider+country rows,
+  // like before. Retried with backoff; a failure is logged and never aborts the refresh
+  // (availability is supplementary data), and nothing is half-written.
+  const ok = await withDbRetry("availability upsert", () =>
+    (supabaseAdmin as any).rpc("upsert_offer_country_availability", {
+      p_provider_id: providerId,
+      p_country: requestedCountry,
+      p_offer_ids: offerIds,
+      p_countries: countries,
+      p_keep_offer_ids: upsertedDbOffers.map((o) => o.id),
+      p_seen_at: new Date().toISOString(),
+    }),
+  );
+  if (metrics) metrics.dbRoundTrips++;
+  if (!ok) {
+    console.warn(`[feed-cache] availability update failed for ${providerSlug} ${requestedCountry}; previous rows kept`);
   }
-
-  // Stale cleanup for this provider+country: read the ids we have, delete the ones not in this
-  // refresh by id in small chunks (the old single "not in (1000 uuids)" URL is what kept resetting).
-  // Skipped if any upsert chunk failed, so a partial write never deletes still-valid rows.
-  if (failedChunks > 0) {
-    console.warn(`[feed-cache] availability: ${failedChunks} chunk(s) failed for ${providerSlug} ${requestedCountry}; stale cleanup skipped`);
-    return;
-  }
-  const keep = new Set(upsertedDbOffers.map((o) => o.id));
-  const existing = await listAvailabilityOfferIds(providerId, requestedCountry);
-  if (!existing) return;
-  const stale = existing.filter((id) => !keep.has(id));
-  for (const part of chunk(stale, ID_CHUNK)) {
-    await withDbRetry("availability stale cleanup", () =>
-      supabaseAdmin
-        .from("offer_country_availability")
-        .delete()
-        .eq("provider_id", providerId)
-        .eq("country", requestedCountry)
-        .in("offer_id", part),
-    );
-  }
-}
-
-const AVAILABILITY_CHUNK = 300;
-
-/** All offer ids with an availability row for provider+country (paged), or null on failure. */
-async function listAvailabilityOfferIds(providerId: string, country: string): Promise<string[] | null> {
-  const ids: string[] = [];
-  const PAGE = 1000;
-  for (let from = 0; ; from += PAGE) {
-    let page: Array<{ offer_id: string }> = [];
-    const ok = await withDbRetry("availability list", async () => {
-      const res = await supabaseAdmin
-        .from("offer_country_availability")
-        .select("offer_id")
-        .eq("provider_id", providerId)
-        .eq("country", country)
-        .order("offer_id")
-        .range(from, from + PAGE - 1);
-      if (!res.error) page = (res.data ?? []) as Array<{ offer_id: string }>;
-      return res;
-    });
-    if (!ok) return null;
-    for (const r of page) ids.push(r.offer_id);
-    if (page.length < PAGE) break;
-  }
-  return ids;
 }
 
 /**
@@ -430,6 +362,7 @@ async function refreshProviderCountry(
   settings: FeedSettings,
   ip?: string | null,
   fetchTimeoutMs?: number,
+  metrics?: RefreshMetrics,
 ): Promise<CachedOffer[]> {
   // In-flight deduplication: only one refresh per provider+country at a time
   const dedupeKey = `${provider.id}:${country}`;
@@ -465,51 +398,42 @@ async function refreshProviderCountry(
   // use it; AdBlueMedia's feed endpoint has no country param, so its request stays unchanged).
   // Adapters do not accept an AbortSignal, so the timeout is a Promise.race: on timeout we throw
   // before any DB write, and the late adapter result (if any) is discarded.
+  const fetchCpu = cpuMark();
   const fetchPromise = adapter.fetchOffers(provider, { country, ip: ip ?? undefined });
   const fetched = fetchTimeoutMs
     ? await withTimeout(fetchPromise, fetchTimeoutMs, `${provider.slug} fetch timed out after ${fetchTimeoutMs}ms`)
     : await fetchPromise;
+  if (metrics) metrics.fetchCpuMs += cpuSince(fetchCpu);
   const limited = fetched.slice(0, maxOffers);
+  const writeCpu = cpuMark();
 
   let cached: CachedOffer[] = [];
   if (limited.length) {
     const hasImageUrl = await offersHasImageUrl();
+    // ONE lookup of the existing rows for exactly these external ids (was: an image_url lookup
+    // plus a scan of EVERY offer of the provider, 1000 rows per page, for the manual flags).
+    // Error -> throw, like the old manual-flags scan: never risk overwriting admin category/tags.
+    if (metrics) metrics.dbRoundTrips += Math.ceil(limited.length / EXISTING_LOOKUP_CHUNK);
+    const existing = await loadExistingOffers(
+      provider.id,
+      limited.map((o) => o.externalOfferId),
+      hasImageUrl,
+    );
+    const storedImages = new Map<string, string>();
+    const manualFlags = new Map<string, { categoryManual: boolean; tagsManual: boolean }>();
+    for (const [externalId, row] of existing) {
+      if (row.imageUrl) storedImages.set(externalId, row.imageUrl);
+      manualFlags.set(externalId, { categoryManual: row.categoryManual, tagsManual: row.tagsManual });
+    }
     /**
      * Some providers send artwork inline as a base64 data URI. Those are uploaded
      * to Storage here and only the resulting URL is persisted, so the offers table
      * never holds an inline blob. Skips offers that already have an image_url, so
      * a re-sync does no upload work.
      */
-    const storedImages = hasImageUrl
-      ? await existingOfferImageUrls(
-          provider.id,
-          limited.map((o) => o.externalOfferId),
-        )
-      : new Map<string, string>();
     const uploadedImages = hasImageUrl
       ? await materializeInlineOfferImages(provider, limited, storedImages)
       : new Map<string, string>();
-
-    // Fetch existing manual-override flags so we never overwrite admin edits
-    const manualFlags = new Map<string, { categoryManual: boolean; tagsManual: boolean }>();
-    const PAGE_SIZE = 1000;
-    for (let from = 0; ; from += PAGE_SIZE) {
-      const { data: page, error: pageError } = await supabaseAdmin
-        .from("offers")
-        .select("external_offer_id, category_manual, tags_manual")
-        .eq("provider_id", provider.id)
-        .range(from, from + PAGE_SIZE - 1);
-      if (pageError) throw pageError;
-      const rows = page ?? [];
-      for (const row of rows) {
-        if (!row.external_offer_id) continue;
-        manualFlags.set(row.external_offer_id, {
-          categoryManual: Boolean((row as { category_manual?: boolean }).category_manual),
-          tagsManual: Boolean((row as { tags_manual?: boolean }).tags_manual),
-        });
-      }
-      if (rows.length < PAGE_SIZE) break;
-    }
 
     const rows = limited.map((o) => {
       const row = offerRowFromNormalized(provider, o, seenAt) as Record<string, unknown>;
@@ -523,7 +447,7 @@ async function refreshProviderCountry(
           uploadedImages.get(o.externalOfferId) ??
           storedImages.get(o.externalOfferId) ??
           null;
-        row.image_url = imageUrl;
+        row["image_url"] = imageUrl;
       }
       // Strip category/tags if admin has manually set them
       const flags = manualFlags.get(o.externalOfferId);
@@ -531,11 +455,18 @@ async function refreshProviderCountry(
       if (flags?.tagsManual) delete row["tags"];
       return row;
     });
-    const { data: upserted, error } = await supabaseAdmin
-      .from("offers")
-      .upsert(rows as never, { onConflict: "provider_id,external_offer_id" })
-      .select("id, external_offer_id, title, reward_amount, network_payout");
-    if (error) throw error;
+    // Same upsert as before (same columns, onConflict provider_id,external_offer_id), in chunks
+    // of OFFERS_UPSERT_CHUNK. All feeds are capped at <= 1000 offers, so this is 1-2 calls.
+    const upserted: Array<{ id: string; external_offer_id: string | null; title: string; reward_amount: number | string; network_payout: number | string | null }> = [];
+    for (const part of chunk(rows, OFFERS_UPSERT_CHUNK)) {
+      if (metrics) metrics.dbRoundTrips++;
+      const { data, error } = await supabaseAdmin
+        .from("offers")
+        .upsert(part as never, { onConflict: "provider_id,external_offer_id" })
+        .select("id, external_offer_id, title, reward_amount, network_payout");
+      if (error) throw error;
+      upserted.push(...((data ?? []) as typeof upserted));
+    }
     cached = (upserted ?? []).map((r) => ({
       id: r.id,
       externalOfferId: r.external_offer_id,
@@ -550,11 +481,12 @@ async function refreshProviderCountry(
       provider.slug,
       country,
       limited, // Pass normalized offers with countries field populated by adapters
-      upserted // Pass DB offers for id mapping
+      upserted, // Pass DB offers for id mapping
+      metrics,
     );
   } else {
     // No offers in feed - clean up availability table for this provider+country
-    await updateOfferCountryAvailability(provider.id, provider.slug, country, [], []);
+    await updateOfferCountryAvailability(provider.id, provider.slug, country, [], [], metrics);
   }
 
   const expiresAt = new Date(
@@ -576,6 +508,10 @@ async function refreshProviderCountry(
     { onConflict: "provider_id,country" },
   );
   if (cacheError) throw cacheError;
+  if (metrics) {
+    metrics.dbRoundTrips++;
+    metrics.dbWriteCpuMs += cpuSince(writeCpu);
+  }
 
   const refreshDuration = Date.now() - refreshStartTime;
   console.log(`[refreshProviderCountry] ${provider.slug} ${country} completed in ${refreshDuration}ms - ${cached.length} offers`);
@@ -603,6 +539,70 @@ async function refreshProviderCountry(
 const REFRESH_LOCK_SECONDS = 120;
 const REFRESH_COOLDOWN_SECONDS = 600;
 const PROVIDER_FETCH_TIMEOUT_MS = 25_000;
+
+const OFFERS_UPSERT_CHUNK = 500;
+/** External ids per existing-offers lookup query (kept well under URL limits). */
+const EXISTING_LOOKUP_CHUNK = 250;
+
+type ExistingOfferRow = { imageUrl: string | null; categoryManual: boolean; tagsManual: boolean };
+
+/**
+ * Existing offers of this provider for exactly `externalIds` (image_url + manual flags), keyed by
+ * external id. Replaces existingOfferImageUrls + the provider-wide manual-flags scan.
+ * Throws on error (the old manual-flags scan threw, so admin overrides are never lost).
+ */
+async function loadExistingOffers(
+  providerId: string,
+  externalIds: string[],
+  hasImageUrl: boolean,
+): Promise<Map<string, ExistingOfferRow>> {
+  const found = new Map<string, ExistingOfferRow>();
+  const unique = [...new Set(externalIds.filter(Boolean))];
+  for (const part of chunk(unique, EXISTING_LOOKUP_CHUNK)) {
+    const { data, error } = await supabaseAdmin
+      .from("offers")
+      .select("external_offer_id, category_manual, tags_manual" + (hasImageUrl ? ", image_url" : ""))
+      .eq("provider_id", providerId)
+      .in("external_offer_id", part);
+    if (error) throw error;
+    for (const raw of (data ?? []) as unknown as Array<Record<string, unknown>>) {
+      const id = raw["external_offer_id"];
+      if (typeof id !== "string" || !id) continue;
+      const url = raw["image_url"];
+      found.set(id, {
+        imageUrl: typeof url === "string" && url.trim().length > 0 ? url.trim() : null,
+        categoryManual: Boolean(raw["category_manual"]),
+        tagsManual: Boolean(raw["tags_manual"]),
+      });
+    }
+  }
+  return found;
+}
+
+/**
+ * CPU metering for the cron (read-only diagnostics). process.cpuUsage() is per PROCESS: with the
+ * cron running CRON_CONCURRENCY tasks at once, a phase's delta also includes CPU used by the
+ * other tasks while it was awaiting, so the per-phase numbers overlap; `totalCpuMs` is exact.
+ */
+export type RefreshMetrics = { fetchCpuMs: number; dbWriteCpuMs: number; dbRoundTrips: number };
+
+type CpuMark = ReturnType<typeof process.cpuUsage> | null;
+function cpuMark(): CpuMark {
+  try {
+    return typeof process !== "undefined" && process.cpuUsage ? process.cpuUsage() : null;
+  } catch {
+    return null;
+  }
+}
+function cpuSince(mark: CpuMark): number {
+  if (!mark) return 0;
+  try {
+    const d = process.cpuUsage(mark);
+    return (d.user + d.system) / 1000;
+  } catch {
+    return 0;
+  }
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -694,9 +694,10 @@ async function runClaimedRefresh(
   settings: FeedSettings,
   ip?: string | null,
   taskTimeoutMs?: number,
+  metrics?: RefreshMetrics,
 ): Promise<ClaimedRefreshResult> {
   try {
-    const run = refreshProviderCountry(provider, country, settings, ip, PROVIDER_FETCH_TIMEOUT_MS);
+    const run = refreshProviderCountry(provider, country, settings, ip, PROVIDER_FETCH_TIMEOUT_MS, metrics);
     const list = taskTimeoutMs
       ? await withTimeout(run, taskTimeoutMs, `${provider.slug} ${country} task exceeded ${taskTimeoutMs}ms`)
       : await run;
@@ -1559,6 +1560,13 @@ export type FeedRefreshSummary = {
   /** Priority countries whose snapshot was not built (budget left, claimed elsewhere, or error). */
   snapshotsSkipped: number;
   durationMs: number;
+  /**
+   * process.cpuUsage() deltas (user + system, ms). totalCpuMs is exact for the run; the phase
+   * numbers overlap because CRON_CONCURRENCY tasks run at once (see RefreshMetrics).
+   */
+  cpu: { fetchParseMs: number; dbWritesMs: number; snapshotsMs: number; totalMs: number };
+  /** Supabase calls made inside provider refreshes (lookup, upserts, availability, cache row). */
+  dbRoundTrips: number;
 };
 
 /**
@@ -1619,9 +1627,29 @@ export async function refreshAllFeedsImpl(
     snapshotsBuilt: 0,
     snapshotsSkipped: 0,
     durationMs: 0,
+    cpu: { fetchParseMs: 0, dbWritesMs: 0, snapshotsMs: 0, totalMs: 0 },
+    dbRoundTrips: 0,
   };
+  const totalCpu = cpuMark();
+  const metrics: RefreshMetrics = { fetchCpuMs: 0, dbWriteCpuMs: 0, dbRoundTrips: 0 };
+  let snapshotCpuMs = 0;
+  const round = (n: number) => Math.round(n * 10) / 10;
   const finish = () => {
     summary.durationMs = Date.now() - startedAt;
+    summary.cpu = {
+      fetchParseMs: round(metrics.fetchCpuMs),
+      dbWritesMs: round(metrics.dbWriteCpuMs),
+      snapshotsMs: round(snapshotCpuMs),
+      totalMs: round(cpuSince(totalCpu)),
+    };
+    summary.dbRoundTrips = metrics.dbRoundTrips;
+    console.log(
+      `[refreshAllFeedsImpl] run: processed=${summary.processed} refreshed=${summary.refreshed.length} ` +
+        `errors=${summary.errors.length} skippedLocked=${summary.skippedLocked} skippedBudget=${summary.skippedBudget} ` +
+        `snapshots=${summary.snapshotsBuilt} durationMs=${summary.durationMs} dbRoundTrips=${summary.dbRoundTrips} ` +
+        `cpuMs total=${summary.cpu.totalMs} fetchParse=${summary.cpu.fetchParseMs} dbWrites=${summary.cpu.dbWritesMs} ` +
+        `snapshots=${summary.cpu.snapshotsMs}`,
+    );
     return summary;
   };
   if (!providers.length) return finish();
@@ -1708,7 +1736,7 @@ export async function refreshAllFeedsImpl(
       }
 
       summary.processed++;
-      const result = await runClaimedRefresh(provider, country, settings, null, CRON_TASK_TIMEOUT_MS);
+      const result = await runClaimedRefresh(provider, country, settings, null, CRON_TASK_TIMEOUT_MS, metrics);
       if (!result.ok) logRefreshFailure(provider, country, result);
       if (result.ok) {
         summary.refreshed.push({ provider: provider.slug, country, count: result.count });
@@ -1733,11 +1761,13 @@ export async function refreshAllFeedsImpl(
         summary.snapshotsSkipped++;
         continue;
       }
+      const snapCpu = cpuMark();
       await withTimeout(
         buildFeaturedSnapshot(country, settings, false),
         SNAPSHOT_BUILD_TIMEOUT_MS,
         `snapshot build for ${country} exceeded ${SNAPSHOT_BUILD_TIMEOUT_MS}ms`,
       );
+      snapshotCpuMs += cpuSince(snapCpu);
       summary.snapshotsBuilt++;
     } catch (err) {
       summary.snapshotsSkipped++;
