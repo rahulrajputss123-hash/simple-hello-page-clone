@@ -10,6 +10,7 @@ import {
   type FeedSettings,
 } from "./feed-settings.server";
 import { normalizeCountry } from "./geo.server";
+import { isProviderAuthFailure, ProviderCircuitOpenError, ProviderTimeoutError } from "./provider-errors";
 import {
   buildSnapshotDetailFields,
   extractDifficulty,
@@ -266,11 +267,13 @@ async function updateOfferCountryAvailability(
 ): Promise<void> {
   if (!upsertedDbOffers.length) {
     // If no offers were upserted, clean up old availability for this provider+country
-    await supabaseAdmin
-      .from("offer_country_availability")
-      .delete()
-      .eq("provider_id", providerId)
-      .eq("country", requestedCountry);
+    await withDbRetry("availability clear", () =>
+      supabaseAdmin
+        .from("offer_country_availability")
+        .delete()
+        .eq("provider_id", providerId)
+        .eq("country", requestedCountry),
+    );
     return;
   }
 
@@ -328,32 +331,92 @@ async function updateOfferCountryAvailability(
     }
   }
 
-  if (rows.length > 0) {
-    // Upsert availability records
-    const { error: upsertError } = await supabaseAdmin
-      .from("offer_country_availability")
-      .upsert(rows as never, { onConflict: "offer_id,country" });
-    
-    if (upsertError) {
-      console.error("[feed-cache] Failed to update offer_country_availability:", upsertError);
-      // Don't throw - this is supplementary data, don't fail the whole refresh
-    }
+  // Upsert in chunks; each chunk retried with backoff. A failed chunk is logged and skipped so
+  // one ECONNRESET never aborts the refresh (availability is supplementary data).
+  let failedChunks = 0;
+  for (const part of chunk(rows, AVAILABILITY_CHUNK)) {
+    const ok = await withDbRetry("availability upsert", () =>
+      supabaseAdmin
+        .from("offer_country_availability")
+        .upsert(part as never, { onConflict: "offer_id,country" }),
+    );
+    if (!ok) failedChunks++;
   }
 
-  // Clean up stale availability records for this provider+country
-  // Only delete offers that were NOT in this refresh
-  const offerIds = upsertedDbOffers.map(o => o.id);
-  if (offerIds.length > 0) {
-    const { error: deleteError } = await supabaseAdmin
-      .from("offer_country_availability")
-      .delete()
-      .eq("provider_id", providerId)
-      .eq("country", requestedCountry)
-      .not("offer_id", "in", `(${offerIds.join(",")})`);
-    
-    if (deleteError) {
-      console.error("[feed-cache] Failed to clean up stale availability:", deleteError);
+  // Stale cleanup for this provider+country: read the ids we have, delete the ones not in this
+  // refresh by id in small chunks (the old single "not in (1000 uuids)" URL is what kept resetting).
+  // Skipped if any upsert chunk failed, so a partial write never deletes still-valid rows.
+  if (failedChunks > 0) {
+    console.warn(`[feed-cache] availability: ${failedChunks} chunk(s) failed for ${providerSlug} ${requestedCountry}; stale cleanup skipped`);
+    return;
+  }
+  const keep = new Set(upsertedDbOffers.map((o) => o.id));
+  const existing = await listAvailabilityOfferIds(providerId, requestedCountry);
+  if (!existing) return;
+  const stale = existing.filter((id) => !keep.has(id));
+  for (const part of chunk(stale, ID_CHUNK)) {
+    await withDbRetry("availability stale cleanup", () =>
+      supabaseAdmin
+        .from("offer_country_availability")
+        .delete()
+        .eq("provider_id", providerId)
+        .eq("country", requestedCountry)
+        .in("offer_id", part),
+    );
+  }
+}
+
+const AVAILABILITY_CHUNK = 300;
+
+/** All offer ids with an availability row for provider+country (paged), or null on failure. */
+async function listAvailabilityOfferIds(providerId: string, country: string): Promise<string[] | null> {
+  const ids: string[] = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    let page: Array<{ offer_id: string }> = [];
+    const ok = await withDbRetry("availability list", async () => {
+      const res = await supabaseAdmin
+        .from("offer_country_availability")
+        .select("offer_id")
+        .eq("provider_id", providerId)
+        .eq("country", country)
+        .order("offer_id")
+        .range(from, from + PAGE - 1);
+      if (!res.error) page = (res.data ?? []) as Array<{ offer_id: string }>;
+      return res;
+    });
+    if (!ok) return null;
+    for (const r of page) ids.push(r.offer_id);
+    if (page.length < PAGE) break;
+  }
+  return ids;
+}
+
+/**
+ * Run a Supabase call up to 3 times with backoff (0.4 s, 1.2 s) on an error result or a thrown
+ * network error (fetch failed / ECONNRESET / other side closed). Returns false after the last try;
+ * never throws.
+ */
+async function withDbRetry(
+  label: string,
+  run: () => PromiseLike<{ error: { message: string } | null }>,
+): Promise<boolean> {
+  const delays = [400, 1200];
+  for (let attempt = 0; ; attempt++) {
+    let message: string;
+    try {
+      const { error } = await run();
+      if (!error) return true;
+      message = error.message;
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
     }
+    const delay = delays[attempt];
+    if (delay === undefined) {
+      console.error(`[feed-cache] ${label} failed after ${attempt + 1} attempts:`, message);
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }
 
@@ -544,7 +607,7 @@ const PROVIDER_FETCH_TIMEOUT_MS = 25_000;
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer = setTimeout(() => reject(new ProviderTimeoutError(message)), ms);
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer) clearTimeout(timer);
@@ -591,25 +654,78 @@ async function recordRefreshFailure(providerId: string, country: string, message
   if (error) console.error("[feed-cache] failed to record refresh failure:", error.message);
 }
 
-type ClaimedRefreshResult = { ok: true; count: number } | { ok: false; message: string };
+/**
+ * Auth failure: back off EVERY country of this provider (not just the one that failed), across all
+ * instances, via the same columns claim_feed_refresh checks. consecutive_failures >= 2 gives a
+ * cooldown of 600 s * 4 = 40 min, so no country is retried for at least 30 min.
+ */
+async function backoffWholeProvider(providerId: string, message: string) {
+  const nowIso = new Date().toISOString();
+  const bump = await supabaseAdmin
+    .from("offer_feed_cache")
+    .update({ consecutive_failures: 2 } as never)
+    .eq("provider_id", providerId)
+    .lt("consecutive_failures" as never, 2);
+  const mark = await supabaseAdmin
+    .from("offer_feed_cache")
+    .update({ last_attempt_at: nowIso, lock_until: null, sync_error: message } as never)
+    .eq("provider_id", providerId);
+  const err = bump.error ?? mark.error;
+  if (err) console.error("[feed-cache] provider backoff update failed:", err.message);
+}
+
+/**
+ * "expected" = auth failure / open circuit / timeout: logged at warn (auth failures log one clear
+ * error inside the adapter instead of one per country).
+ */
+type ClaimedRefreshResult =
+  | { ok: true; count: number }
+  | { ok: false; message: string; expected: boolean; silent?: boolean };
 
 /**
  * Run a refresh the caller has ALREADY claimed via claimFeedRefresh. Success resets the
- * failure counter and lock (inside refreshProviderCountry's cache upsert); failure is recorded.
+ * failure counter and lock (inside refreshProviderCountry's cache upsert); failure is recorded
+ * (per provider+country, or for the whole provider on an auth failure).
+ * `taskTimeoutMs` caps the whole task (fetch + DB writes) for the time-budgeted cron.
  */
 async function runClaimedRefresh(
   provider: OfferProvider,
   country: string,
   settings: FeedSettings,
   ip?: string | null,
+  taskTimeoutMs?: number,
 ): Promise<ClaimedRefreshResult> {
   try {
-    const list = await refreshProviderCountry(provider, country, settings, ip, PROVIDER_FETCH_TIMEOUT_MS);
+    const run = refreshProviderCountry(provider, country, settings, ip, PROVIDER_FETCH_TIMEOUT_MS);
+    const list = taskTimeoutMs
+      ? await withTimeout(run, taskTimeoutMs, `${provider.slug} ${country} task exceeded ${taskTimeoutMs}ms`)
+      : await run;
     return { ok: true, count: list.length };
   } catch (err) {
     const message = err instanceof Error ? err.message : "feed refresh failed";
+    if (err instanceof ProviderCircuitOpenError) {
+      // This instance already logged the auth error and backed off the provider.
+      return { ok: false, message, expected: true, silent: true };
+    }
+    if (isProviderAuthFailure(err)) {
+      await backoffWholeProvider(provider.id, message);
+      return { ok: false, message, expected: true };
+    }
     await recordRefreshFailure(provider.id, country, message);
-    return { ok: false, message };
+    return { ok: false, message, expected: err instanceof ProviderTimeoutError };
+  }
+}
+
+function logRefreshFailure(
+  provider: OfferProvider,
+  country: string,
+  result: { message: string; expected: boolean; silent?: boolean },
+) {
+  if (result.silent) return;
+  if (result.expected) {
+    console.warn(`[feed-cache] refresh skipped/failed for ${provider.slug} ${country}:`, result.message);
+  } else {
+    console.error(`[feed-cache] Background refresh failed for ${provider.slug} ${country}:`, result.message);
   }
 }
 
@@ -624,9 +740,7 @@ function scheduleBackgroundRefresh(
     (async () => {
       if (!(await claimFeedRefresh(provider.id, country))) return;
       const result = await runClaimedRefresh(provider, country, settings, ip);
-      if (!result.ok) {
-        console.error(`[feed-cache] Background refresh failed for ${provider.slug} ${country}:`, result.message);
-      }
+      if (!result.ok) logRefreshFailure(provider, country, result);
     })().catch((err) => {
       const message = err instanceof Error ? err.message : "background refresh failed";
       console.error(`[feed-cache] Background refresh error for ${provider.slug} ${country}:`, message);
@@ -1447,9 +1561,18 @@ export type FeedRefreshSummary = {
   durationMs: number;
 };
 
-const CRON_TIME_BUDGET_MS = 45_000;
-/** Minimum remaining budget to start one snapshot build. */
-const SNAPSHOT_BUILD_MIN_MS = 8_000;
+/**
+ * Vercel kills the function at 300 s ("Task timed out after 300 seconds"). Before, only the
+ * provider FETCH was capped (25 s); the DB work after it (up to 1000 offer upserts, image uploads,
+ * availability writes) was not, so a task started near the budget could run for minutes.
+ * Now: no new provider task starts after 240 s, every task is capped at 45 s in total, and a
+ * snapshot build only starts before 250 s and is capped at 30 s, so the run ends by ~285 s.
+ * Unstarted tasks stay expired and are picked up by the next run.
+ */
+const CRON_TIME_BUDGET_MS = 240_000;
+const CRON_TASK_TIMEOUT_MS = 45_000;
+const SNAPSHOT_PHASE_DEADLINE_MS = 250_000;
+const SNAPSHOT_BUILD_TIMEOUT_MS = 30_000;
 const CRON_CONCURRENCY = 3;
 const PRIORITY_COUNTRY_DAYS = 14;
 const PRIORITY_COUNTRY_LIMIT = 15;
@@ -1476,8 +1599,8 @@ async function topUserCountries(): Promise<string[]> {
  * (top_user_countries(14, 15)) first, then the remaining expired cache rows, most expired first.
  * Each task is claimed with claim_feed_refresh, so cron and user-triggered background refreshes
  * never run the same (provider, country) twice, and failing providers back off.
- * No new task starts once `CRON_TIME_BUDGET_MS` has passed since `startedAt`; each provider
- * fetch is capped at 25 s and a timeout counts as a failure.
+ * No new task starts once `CRON_TIME_BUDGET_MS` (240 s) has passed since `startedAt`; each
+ * provider fetch is capped at 25 s and each whole task at 45 s; a timeout counts as a failure.
  *
  * `force` includes rows that are not expired yet (the claim cooldown still applies).
  */
@@ -1585,7 +1708,8 @@ export async function refreshAllFeedsImpl(
       }
 
       summary.processed++;
-      const result = await runClaimedRefresh(provider, country, settings);
+      const result = await runClaimedRefresh(provider, country, settings, null, CRON_TASK_TIMEOUT_MS);
+      if (!result.ok) logRefreshFailure(provider, country, result);
       if (result.ok) {
         summary.refreshed.push({ provider: provider.slug, country, count: result.count });
       } else {
@@ -1598,10 +1722,9 @@ export async function refreshAllFeedsImpl(
 
   summary.skippedBudget = Math.max(0, tasks.length - cursor) + notStarted;
 
-  // Snapshots for the priority countries, only with the time budget that is left. A build is
-  // only started when at least SNAPSHOT_BUILD_MIN_MS of budget remains, so it ends inside it.
+  // Snapshots for the priority countries, only while time is left (see constants above).
   for (const country of priorityCountries) {
-    if (CRON_TIME_BUDGET_MS - (Date.now() - startedAt) < SNAPSHOT_BUILD_MIN_MS) {
+    if (Date.now() - startedAt >= SNAPSHOT_PHASE_DEADLINE_MS) {
       summary.snapshotsSkipped++;
       continue;
     }
@@ -1610,7 +1733,11 @@ export async function refreshAllFeedsImpl(
         summary.snapshotsSkipped++;
         continue;
       }
-      await buildFeaturedSnapshot(country, settings, false);
+      await withTimeout(
+        buildFeaturedSnapshot(country, settings, false),
+        SNAPSHOT_BUILD_TIMEOUT_MS,
+        `snapshot build for ${country} exceeded ${SNAPSHOT_BUILD_TIMEOUT_MS}ms`,
+      );
       summary.snapshotsBuilt++;
     } catch (err) {
       summary.snapshotsSkipped++;

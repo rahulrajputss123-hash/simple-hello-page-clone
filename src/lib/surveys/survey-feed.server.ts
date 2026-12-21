@@ -7,6 +7,35 @@
 
 import { createHash, createHmac } from "crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { postalCodeForNetwork } from "./postal-code";
+
+/**
+ * Expected "no inventory" outcomes from a survey network (not bugs): logged at warn level and
+ * returned as ok=false with the reason, same response shape as before.
+ */
+export class SurveyNetworkUnavailable extends Error {
+  readonly expected = true;
+}
+
+const TR_NEGATIVE_TTL_MS = 60 * 60 * 1000;
+/** TheoremReach countries that answered 422 "Country Not Enabled" (skip /surveys AND update_profile). */
+const _trCountryNotEnabled = new Map<string, number>();
+/** TheoremReach user+country pairs that returned no surveys (per user: inventory differs by user). */
+const _trNoSurveys = new Map<string, number>();
+
+function trCacheHit(map: Map<string, number>, key: string): boolean {
+  const until = map.get(key);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  map.delete(key);
+  return false;
+}
+function trCacheSet(map: Map<string, number>, key: string) {
+  if (map.size > 5000) map.clear();
+  map.set(key, Date.now() + TR_NEGATIVE_TTL_MS);
+}
+const isCountryNotEnabled = (status: number, body: string) =>
+  status === 422 && /country\s+not\s+enabled/i.test(body);
 
 /**
  * Check if surveys section and specific networks are enabled.
@@ -229,7 +258,11 @@ export async function fetchSurveyFeed(params: SurveyFeedParams): Promise<SurveyF
         return { network, surveys, ok: true, reason: undefined };
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        console.error(`[survey-feed] ${network} failed:`, reason);
+        if (error instanceof SurveyNetworkUnavailable) {
+          console.warn(`[survey-feed] ${network} unavailable:`, reason);
+        } else {
+          console.error(`[survey-feed] ${network} failed:`, reason);
+        }
         return { network, surveys: [], ok: false, reason };
       }
     });
@@ -347,8 +380,9 @@ async function fetchCPXSurveys(params: SurveyFeedParams): Promise<Survey[]> {
     
     const profileKeys = ["main_info", "gender", "user_country_code"];
     
-    if (params.profile.postalCode) {
-      url.searchParams.set("zip_code", params.profile.postalCode);
+    const cpxZip = postalCodeForNetwork(params.profile.postalCode, params.profile.countryCode);
+    if (cpxZip) {
+      url.searchParams.set("zip_code", cpxZip);
       profileKeys.push("zip_code");
     }
     // Pass birthday only if birth_date exists
@@ -425,9 +459,10 @@ async function updateTheoremReachProfile(
     },
   };
 
-  // Add postal_code only if it exists
-  if (params.profile.postalCode) {
-    body.user.attributes.postal_code = params.profile.postalCode;
+  // Add postal_code only when valid for this country (invalid -> 422 "Invalid Postal Code")
+  const postal = postalCodeForNetwork(params.profile.postalCode, params.countryCode, params.profile.countryCode);
+  if (postal) {
+    body.user.attributes.postal_code = postal;
   }
 
   const rawBody = JSON.stringify(body);
@@ -442,9 +477,17 @@ async function updateTheoremReachProfile(
       body: rawBody,
     });
 
-    console.log(`[survey-feed] TheoremReach update_profile HTTP ${response.status}`);
     if (!response.ok) {
       const errorBody = await response.text().catch(() => "");
+      if (isCountryNotEnabled(response.status, errorBody)) {
+        trCacheSet(_trCountryNotEnabled, params.countryCode);
+        console.warn(`[survey-feed] TheoremReach country not enabled: ${params.countryCode} (skipping for 1 h)`);
+        return;
+      }
+      if (response.status === 422) {
+        console.warn(`[survey-feed] TheoremReach update_profile 422: ${errorBody.substring(0, 120)}`);
+        return;
+      }
       // Log request body keys (no values) for debugging
       const bodyKeys = Object.keys(body.user);
       const attrKeys = Object.keys(body.user.attributes);
@@ -455,8 +498,6 @@ async function updateTheoremReachProfile(
         `Error: ${errorBody.substring(0, 200)}`
       );
       // Don't throw - profile update failure shouldn't block survey fetching
-    } else {
-      console.log(`[survey-feed] TheoremReach update_profile success`);
     }
   } catch (err) {
     console.error(`[survey-feed] TheoremReach update_profile failed:`, err);
@@ -492,6 +533,15 @@ async function fetchTheoremReachSurveys(params: SurveyFeedParams): Promise<Surve
     throw new Error(`Invalid country code: ${params.countryCode}`);
   }
 
+  // Known-negative results (1 h): no update_profile, no /surveys call.
+  if (trCacheHit(_trCountryNotEnabled, params.countryCode)) {
+    throw new SurveyNetworkUnavailable("Country Not Enabled");
+  }
+  const noSurveysKey = `${params.userId}:${params.countryCode}`;
+  if (trCacheHit(_trNoSurveys, noSurveysKey)) {
+    throw new SurveyNetworkUnavailable("No surveys for this user/country");
+  }
+
   // Get reward multiplier from provider settings
   const { data: provider } = await supabaseAdmin
     .from("sdk_offerwall_providers")
@@ -504,6 +554,10 @@ async function fetchTheoremReachSurveys(params: SurveyFeedParams): Promise<Surve
   // Call update_profile if profile data is available
   if (params.profile) {
     await updateTheoremReachProfile(params, apiKey, secret);
+    // update_profile may have just learned the country is not enabled
+    if (trCacheHit(_trCountryNotEnabled, params.countryCode)) {
+      throw new SurveyNetworkUnavailable("Country Not Enabled");
+    }
   }
 
   // Build URL for /surveys request (use correct Publisher API v1 endpoint)
@@ -521,9 +575,12 @@ async function fetchTheoremReachSurveys(params: SurveyFeedParams): Promise<Surve
 
   const response = await fetch(url.toString());
   
-  console.log(`[survey-feed] TheoremReach HTTP ${response.status}`);
   if (!response.ok) {
     const body = await response.text().catch(() => "");
+    if (isCountryNotEnabled(response.status, body)) {
+      trCacheSet(_trCountryNotEnabled, params.countryCode);
+      throw new SurveyNetworkUnavailable("Country Not Enabled");
+    }
     console.error(`[survey-feed] TheoremReach error body:`, body.substring(0, 200));
     const reason = response.status === 401 
       ? "HTTP 401 (Publisher API not enabled or bad hash)"
@@ -536,10 +593,9 @@ async function fetchTheoremReachSurveys(params: SurveyFeedParams): Promise<Surve
   const data = await response.json();
   const surveys = data.surveys || [];
 
-  console.log(`[survey-feed] TheoremReach returned ${surveys.length} surveys`);
-
   if (surveys.length === 0) {
-    throw new Error("No surveys for this user/country");
+    trCacheSet(_trNoSurveys, noSurveysKey);
+    throw new SurveyNetworkUnavailable("No surveys for this user/country");
   }
 
   return surveys.map((s: any) => {
@@ -607,8 +663,9 @@ function signTheoremReachEntryLink(
     // Add gender as question_2[]=100 (male) or question_2[]=101 (female)
     const genderCode = params.profile.gender === "male" ? "100" : "101";
     profileUrl.searchParams.append("question_2[]", genderCode);
-    // Add postal_code
-    profileUrl.searchParams.set("postal_code", params.profile.postalCode);
+    // Add postal_code only when valid (previously sent the literal "undefined" when missing)
+    const postal = postalCodeForNetwork(params.profile.postalCode, params.countryCode, params.profile.countryCode);
+    if (postal) profileUrl.searchParams.set("postal_code", postal);
     urlWithProfile = profileUrl.toString();
   }
 
