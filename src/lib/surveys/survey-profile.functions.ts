@@ -9,16 +9,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { withServerTiming } from "@/lib/server-timing-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-
-// Postal code validation patterns per country
-const POSTAL_CODE_PATTERNS: Record<string, RegExp> = {
-  US: /^\d{5}(-\d{4})?$/, // 12345 or 12345-6789
-  IN: /^\d{6}$/, // 110001
-  GB: /^[A-Z]{1,2}\d{1,2}[A-Z]?\s?\d[A-Z]{2}$/i, // SW1A 1AA
-  CA: /^[A-Z]\d[A-Z]\s?\d[A-Z]\d$/i, // K1A 0B1
-  AU: /^\d{4}$/, // 2000
-  // Add more as needed
-};
+import { validatePostalCode } from "./postal-code";
 
 const surveyProfileSchema = z.object({
   birthDate: z.string().refine((date) => {
@@ -57,18 +48,6 @@ function calculateAge(birthDate: Date): number {
     age--;
   }
   return age;
-}
-
-/**
- * Validate postal code format for a specific country.
- */
-function validatePostalCode(code: string, country: string): boolean {
-  const pattern = POSTAL_CODE_PATTERNS[country];
-  if (!pattern) {
-    // Unknown country - allow any non-empty string
-    return code.trim().length > 0;
-  }
-  return pattern.test(code);
 }
 
 /**

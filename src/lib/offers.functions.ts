@@ -184,10 +184,14 @@ export const getFeaturedFeed = createServerFn({ method: "POST" })
     const ip = detectIpFromRequest();
     const platform = await detectPlatformFromRequest();
     
-    // Update user's country if it changed (non-blocking)
-    updateUserCountryIfChanged(context.userId).catch(() => {
-      // Fail silently - don't block feed request
-    });
+    // Save country + device if they changed. Runs after the response (waitUntil keeps the function
+    // alive for it; before, the un-awaited promise could be cut off when the response ended).
+    const { waitUntil } = await import("@vercel/functions");
+    waitUntil(
+      updateUserCountryIfChanged(context.userId, platform).catch(() => {
+        // Fail silently - don't block feed request
+      }),
+    );
     
     return getFeaturedFeedImpl(country, data.scope, ip, context.userId, platform);
   }));

@@ -6,42 +6,85 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { detectCountryFromRequest } from "./offers/geo.server";
 
+export type DeviceType = "android" | "ios" | "web";
+const DEVICE_TYPES: readonly string[] = ["android", "ios", "web"];
+
 /**
- * Update user's country if it changed
- * Called on authenticated session load
- * Never blocks - fails silently if update fails
+ * Update the user's country and device type if they changed (one read, at most one write).
+ * Called on the authenticated feed request. `platform` comes from detectPlatformFromRequest();
+ * null/unknown never overwrites a stored device.
+ * Never throws - logs and continues.
  */
-export async function updateUserCountryIfChanged(userId: string): Promise<void> {
+export async function updateUserCountryIfChanged(
+  userId: string,
+  platform?: DeviceType | null,
+): Promise<void> {
   try {
     const requestCountry = detectCountryFromRequest();
-    
-    // If no country detected, don't update
-    if (!requestCountry) {
-      return;
-    }
+    const requestDevice = platform && DEVICE_TYPES.includes(platform) ? platform : null;
+    if (!requestCountry && !requestDevice) return;
 
-    // Get current stored country
-    const { data: profile } = await supabaseAdmin
+    let { data: profile, error } = await (supabaseAdmin as any)
       .from("profiles")
-      .select("country")
+      .select("country, device_type")
       .eq("id", userId)
       .maybeSingle();
-
-    // Update if different (or not set)
-    if (profile && profile.country !== requestCountry) {
-      await supabaseAdmin
+    let hasDeviceColumn = true;
+    if (error) {
+      // device_type column missing (migration not applied): keep country tracking working.
+      hasDeviceColumn = false;
+      ({ data: profile } = await supabaseAdmin
         .from("profiles")
-        .update({
-          country: requestCountry,
-          country_updated_at: new Date().toISOString(),
-        })
-        .eq("id", userId);
-      
-      console.log(`[profile] Updated country for user ${userId}: ${profile.country} -> ${requestCountry}`);
+        .select("country")
+        .eq("id", userId)
+        .maybeSingle());
     }
+    if (!profile) return;
+
+    const update: Record<string, string> = {};
+    if (requestCountry && profile.country !== requestCountry) {
+      update.country = requestCountry;
+      update.country_updated_at = new Date().toISOString();
+    }
+    if (hasDeviceColumn && requestDevice && profile.device_type !== requestDevice) {
+      update.device_type = requestDevice;
+    }
+    if (Object.keys(update).length === 0) return;
+
+    const { error: updateError } = await supabaseAdmin
+      .from("profiles")
+      .update(update as never)
+      .eq("id", userId);
+    if (updateError) console.warn("[profile] country/device update failed:", updateError.message);
   } catch (error) {
     // Never block on failure - just log
     console.error("[profile] Failed to update user country:", error);
+  }
+}
+
+/**
+ * Stored device for offer/survey task filtering. Any error (e.g. the column is missing) is logged
+ * as a warning and returns null, which means "unknown device -> show all offers".
+ */
+export async function getUserDeviceType(
+  client: { from: (table: string) => any },
+  userId: string,
+): Promise<string | null> {
+  try {
+    const { data, error } = await client
+      .from("profiles")
+      .select("device_type")
+      .eq("id", userId)
+      .maybeSingle();
+    if (error) {
+      console.warn("[profile] device_type read failed, showing all devices:", error.message);
+      return null;
+    }
+    const value = (data as { device_type?: string | null } | null)?.device_type;
+    return typeof value === "string" && value ? value : null;
+  } catch (err) {
+    console.warn("[profile] device_type read failed, showing all devices:", err instanceof Error ? err.message : err);
+    return null;
   }
 }
 

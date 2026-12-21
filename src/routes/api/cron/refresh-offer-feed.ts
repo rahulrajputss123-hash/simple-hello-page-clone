@@ -5,7 +5,7 @@ import { createFileRoute } from "@tanstack/react-router";
  *
  * Not a per-request live fetch — this is meant to be hit by a cron scheduler on an interval.
  * Refreshes the default country + top signup countries first (all providers), then the most
- * expired cache rows. Each task is claimed via claim_feed_refresh; no new task starts after 45 s.
+ * expired cache rows. Each task is claimed via claim_feed_refresh; no new task starts after 240 s (whole run ends by ~285 s).
  * Response JSON always includes processed / skippedLocked / skippedBudget counts.
  *
  * Triggered once a day by Vercel Cron (schedule 0 3 * * *).
@@ -48,7 +48,7 @@ function isAuthorized(request: Request): boolean {
 }
 
 async function handle(request: Request) {
-  // Time budget (45 s, enforced in refreshAllFeedsImpl) counts from here.
+  // Time budget (240 s start budget, enforced in refreshAllFeedsImpl) counts from here.
   const startedAt = Date.now();
   if (!isAuthorized(request)) {
     return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });

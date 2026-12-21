@@ -290,14 +290,9 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
       countrySource = userCountry ? "profile" : "none";
     }
 
-    // Get user's device from profile
-    const { data: profile } = await context.supabase
-      .from("profiles")
-      .select("device_type")
-      .eq("id", context.userId)
-      .maybeSingle();
-
-    const userDevice = profile?.device_type || null;
+    // Get user's device from profile (null = unknown -> show all; errors never fail the request)
+    const { getUserDeviceType } = await import("./profile.server");
+    const userDevice = await getUserDeviceType(context.supabase, context.userId);
 
     // Fetch all active offer tasks with offer details
     const { data: tasks, error } = await db
@@ -484,14 +479,9 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
       countrySource = userCountry ? "profile" : "none";
     }
 
-    // Get user's device from profile
-    const { data: profile } = await context.supabase
-      .from("profiles")
-      .select("device_type")
-      .eq("id", context.userId)
-      .maybeSingle();
-
-    const userDevice = profile?.device_type || null;
+    // Get user's device from profile (null = unknown -> show all; errors never fail the request)
+    const { getUserDeviceType } = await import("./profile.server");
+    const userDevice = await getUserDeviceType(context.supabase, context.userId);
 
     // Fetch task with offer details
     const { data: fullTask, error } = await db

@@ -1,6 +1,7 @@
 import type { NormalizedOffer, OfferCategory, OfferProviderAdapter } from "../provider-types";
 import { normalizeDevices } from "../normalize-devices";
 import { TOROX_CLICK_URL_SENTINEL } from "../constants";
+import { ProviderAuthError, ProviderCircuitOpenError } from "../provider-errors";
 
 /**
  * Torox Offer Feed adapter (Partner API - CPA network).
@@ -182,6 +183,15 @@ function isGamblingOffer(verticalNames: string | undefined): boolean {
   );
 }
 
+/** Auth-failure circuit breaker (per server instance; the DB backoff covers other instances). */
+export const TOROX_AUTH_BREAKER_MS = 30 * 60 * 1000;
+let toroxAuthBlockedUntil = 0;
+
+/** Test helper. */
+export function resetToroxAuthBreaker() {
+  toroxAuthBlockedUntil = 0;
+}
+
 export const toroxAdapter: OfferProviderAdapter = {
   slug: "torox",
   providerType: "cpa",
@@ -206,6 +216,14 @@ export const toroxAdapter: OfferProviderAdapter = {
 
     if (!sourceId || !token) {
       throw new Error("TOROX_FEED_SOURCE_ID or TOROX_FEED_TOKEN not configured.");
+    }
+
+    // Circuit breaker: after an auth failure, do not call Torox again (for any country) until it
+    // closes. Torox returns one catalogue for all countries, so one 401 means every country fails.
+    if (Date.now() < toroxAuthBlockedUntil) {
+      throw new ProviderCircuitOpenError(
+        `Torox auth circuit open until ${new Date(toroxAuthBlockedUntil).toISOString()}`,
+      );
     }
 
     // Get exclude_real_money_gambling flag (default true)
@@ -255,7 +273,15 @@ export const toroxAdapter: OfferProviderAdapter = {
 
     // Handle auth errors (never include token in error message)
     if (response.status === 401 || response.status === 403) {
-      throw new Error("Torox authentication failed. Check TOROX_FEED_SOURCE_ID and TOROX_FEED_TOKEN.");
+      toroxAuthBlockedUntil = Date.now() + TOROX_AUTH_BREAKER_MS;
+      // ONE clear error per breaker trip; later calls throw ProviderCircuitOpenError quietly.
+      console.error(
+        `[Torox] Authentication failed (HTTP ${response.status}). Pausing ALL Torox feed requests ` +
+          `for ${TOROX_AUTH_BREAKER_MS / 60000} min. Check TOROX_FEED_SOURCE_ID and TOROX_FEED_TOKEN in Vercel.`,
+      );
+      throw new ProviderAuthError(
+        "Torox authentication failed. Check TOROX_FEED_SOURCE_ID and TOROX_FEED_TOKEN.",
+      );
     }
 
     if (response.status === 404) {
