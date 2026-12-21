@@ -1,5 +1,6 @@
 import type { NormalizedOffer, OfferProviderAdapter, OfferCategory } from "../provider-types";
 import { normalizeDevices } from "../normalize-devices";
+import { countryNameToIso } from "../country-names";
 
 /**
  * AdswedMedia multi-offer feed adapter.
@@ -26,6 +27,16 @@ const callTimestamps: number[] = [];
 
 // Track unknown country names to avoid duplicate warnings
 const warnedCountryNames = new Set<string>();
+const pendingUnknownCountries: string[] = [];
+
+function flushUnknownCountries() {
+  if (!pendingUnknownCountries.length) return;
+  const names = pendingUnknownCountries.splice(0);
+  console.warn(`[AdswedMedia] ${names.length} unknown country name(s): ${names.slice(0, 20).join(", ")}${names.length > 20 ? ", ..." : ""}`);
+}
+
+/** Exported for tests. */
+export { mapCountryNameToIso as adswedCountryNameToIso };
 
 /** Sliding-window guard: throws before exceeding 20 calls / 60 minutes. */
 function enforceRateLimit() {
@@ -144,7 +155,7 @@ function mapCountryNameToIso(countryName: string): string | null {
     "luxembourg": "LU",
   };
   
-  return countryMap[normalized] ?? null;
+  return countryMap[normalized] ?? countryNameToIso(normalized);
 }
 
 /**
@@ -162,15 +173,14 @@ function normalizeCountries(value: string[] | string | null | undefined): string
     const iso = mapCountryNameToIso(countryName);
     if (iso) {
       isoCodes.push(iso);
-    } else {
-      // Unknown country name - log warning only once per process
-      if (!warnedCountryNames.has(countryName)) {
-        warnedCountryNames.add(countryName);
-        console.warn(`[AdswedMedia] Unknown country name: "${countryName}"`);
-      }
+    } else if (!warnedCountryNames.has(countryName)) {
+      // Unknown names are collected and logged as ONE line per fetch (see flushUnknownCountries),
+      // instead of one log line per name (which produced ~200 lines per instance).
+      warnedCountryNames.add(countryName);
+      pendingUnknownCountries.push(countryName);
     }
   }
-  
+
   return isoCodes;
 }
 
@@ -295,6 +305,7 @@ export const adswedMediaAdapter: OfferProviderAdapter = {
     //   - ["all"]      → eligible everywhere (normalizeList maps the string "all" to ["all"])
     //   - ["US","CA"]  → eligible only in those countries
     // If context.country is absent, skip filtering (full catalog fallback).
+    flushUnknownCountries();
     if (context?.country) {
       const target = context.country.toUpperCase();
       return offers.filter((o) => {
