@@ -53,6 +53,10 @@ export function StarterQuests() {
     queryKey: ["quests-active"],
     enabled: Boolean(session),
     queryFn: () => fetchQuests({ data: { isNative: isNativePlatform() } }),
+    // Quest definitions rarely change in a session; completions invalidate this key explicitly.
+    staleTime: 10 * 60 * 1000,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
   });
 
   // Track home_quest_view when quests are loaded

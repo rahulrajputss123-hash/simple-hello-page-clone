@@ -44,7 +44,9 @@ type NetworkStatus = {
 export function SurveysSection() {
   const { ref, inView } = useInView({
     triggerOnce: true,
-    rootMargin: "200px",
+    // Only when the section is actually on screen: this call hits external survey APIs per user.
+    rootMargin: "0px",
+    threshold: 0.1,
   });
 
   const fetchSurveys = useServerFn(fetchSurveysList);

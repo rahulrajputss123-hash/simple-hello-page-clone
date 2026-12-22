@@ -189,8 +189,11 @@ export function OfferwallSlot({ limit, activeTimeQuestKey }: { limit?: number; a
   const providers = useQuery({
     queryKey: ["sdk-offerwall-public", limit ?? "all"],
     queryFn: () => fetchProviders({ data: limit ? { limit } : {} }),
-    staleTime: 5 * 60 * 1000,
-    gcTime: 10 * 60 * 1000,
+    // Provider list is admin-configured and does not change within a session.
+    staleTime: 10 * 60 * 1000,
+    gcTime: 20 * 60 * 1000,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
   });
 
   const handleImageError = useCallback((_id: string) => {

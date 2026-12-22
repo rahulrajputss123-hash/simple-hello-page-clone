@@ -80,6 +80,10 @@ export type OfferFetchContext = {
   /** ISO-3166 alpha-2 country code of the requesting user, when known. */
   country?: string;
   ip?: string;
+  /** Cron only: total time limit for adapters that run their own fetch timeout. */
+  fetchTimeoutMs?: number;
+  /** Cron only: do not retry inside the adapter (the cron moves on and retries next run). */
+  noRetry?: boolean;
 };
 
 export type OfferProviderAdapter = {

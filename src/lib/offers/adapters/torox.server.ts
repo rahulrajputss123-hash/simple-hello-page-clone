@@ -236,8 +236,9 @@ export const toroxAdapter: OfferProviderAdapter = {
 
     let response: Response;
     let attempt = 0;
-    const maxAttempts = 2; // One retry on timeout
-    const timeout = 30000; // 30 seconds
+    // User-triggered: 30 s with one retry on timeout (unchanged). Cron: its cap (20 s), no retry.
+    const maxAttempts = context?.noRetry ? 1 : 2;
+    const timeout = context?.fetchTimeoutMs ?? 30000;
     
     while (attempt < maxAttempts) {
       attempt++;
