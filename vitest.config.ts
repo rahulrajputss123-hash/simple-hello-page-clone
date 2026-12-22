@@ -40,6 +40,7 @@ export default defineConfig({
       'tests/cpalead-postback.test.ts',
       'tests/cpalead-click-url.test.ts',
       'tests/offer-task-picker.test.ts',
+      'tests/survey-task-postback-credit.test.ts',
     ],
     exclude: [
       '**/node_modules/**',

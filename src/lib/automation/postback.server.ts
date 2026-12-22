@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual, createHash } from "crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 import { payReferralMilestone } from "../coinquest.server";
-import { creditSdkConversionRpc } from "../wallet/rpc.server";
+import { creditSdkConversionRpc, deterministicReferenceId, walletApply } from "../wallet/rpc.server";
 import {
   convertSdkCurrency,
   type Json,
@@ -327,7 +327,7 @@ async function creditNormalReward(
  * Survey tasks use quest tokens but credit a fixed reward instead of the provider payout.
  * Completion is recorded in survey_task_completions with provider revenue logged.
  */
-async function processSurveyTaskPostback(
+export async function processSurveyTaskPostback(
   provider: SdkOfferwallProvider,
   req: PostbackRequest,
   parsed: { providerTransactionId: string; providerUserRef: string; providerOfferId?: string; currencyAmount: number; raw: JsonObject },
@@ -379,22 +379,43 @@ async function processSurveyTaskPostback(
       .maybeSingle();
 
     if (existingCompletion) {
-      // Reverse the reward
-      const { error: reverseError } = await supabaseAdmin
-        .from("user_transactions")
-        .insert({
-          user_id: userId,
-          type: "debit",
-          source: "survey_task_reversal",
-          amount: -fixedRewardAmount,
-          balance_after: 0, // Will be updated by trigger
-          description: `Survey task reversal: ${surveyTask.title}`,
-          metadata: {
-            survey_task_id: surveyTaskId,
-            survey_task_completion_id: existingCompletion.id,
-            provider_transaction_id: transactionKey,
-          } as never,
-        });
+      // Reverse the reward through the wallet function (same pattern as the SQL reversal functions
+      // reverse_task_referral / referral_reverse_expired: negative amount, lifetime_earned taken
+      // back, allowed to go below zero). user_transactions does not exist in production.
+      const creditRef = deterministicReferenceId("cpx", "survey_task", transactionKey);
+      const reversalRef = deterministicReferenceId("cpx", "survey_task_reversal", transactionKey);
+      const reverseAmount = Number(existingCompletion.reward_paid ?? fixedRewardAmount);
+      let reverseError: { message: string } | null = null;
+      let reversedMoney = false;
+      try {
+        // Only take money back if the credit was really paid. Completions recorded before this fix
+        // were never credited (the credit insert failed); debiting those would charge the user for
+        // money they never received. Earlier-path credits are recognised by wallet_transaction_id.
+        const { data: paid } = await db
+          .from("wallet_transactions")
+          .select("id")
+          .eq("user_id", userId)
+          .eq("source", "task")
+          .eq("kind", "earned")
+          .eq("reference_id", creditRef)
+          .eq("status", "completed")
+          .maybeSingle();
+        if (paid || existingCompletion.wallet_transaction_id) {
+          await walletApply({
+            userId,
+            amount: -reverseAmount,
+            source: "task",
+            kind: "reversal",
+            description: `Survey task reversal: ${surveyTask.title}`,
+            referenceId: reversalRef,
+            lifetimeEarnedDelta: -reverseAmount,
+            allowNegative: true,
+          });
+          reversedMoney = true;
+        }
+      } catch (err) {
+        reverseError = { message: err instanceof Error ? err.message : String(err) };
+      }
 
       if (reverseError) {
         await logAutomation({
@@ -416,12 +437,14 @@ async function processSurveyTaskPostback(
 
         await logAutomation({
           eventType: "survey_task",
-          status: "success",
+          status: reversedMoney ? "success" : "warning",
           source: provider.slug,
           providerId: provider.id,
           userId,
           referenceId: conversionId,
-          message: `Survey task reward reversed: $${fixedRewardAmount.toFixed(2)}`,
+          message: reversedMoney
+            ? `Survey task reward reversed: $${reverseAmount.toFixed(2)}`
+            : "Survey task chargeback for a completion that was never credited: marked reversed, nothing debited",
           context: { surveyTaskId, transactionKey, fixedRewardAmount, providerRevenueUsd },
         });
       }
@@ -482,25 +505,40 @@ async function processSurveyTaskPostback(
     return { ok: false, status: "rejected", reason: "completion_insert_failed" };
   }
 
-  // Credit fixed reward to user wallet
-  const { error: creditError } = await supabaseAdmin
-    .from("user_transactions")
-    .insert({
-      user_id: userId,
-      type: "credit",
-      source: "survey_task",
-      amount: fixedRewardAmount,
-      balance_after: 0, // Will be updated by trigger
+  // Credit fixed reward to user wallet, exactly once: the reference id is derived from the
+  // transaction key (md5('cpx:survey_task:' || transactionKey)::uuid), so a repeat of the same
+  // postback returns duplicate = true, which is success. (wallet_transactions is the only wallet table;
+  // user_transactions does not exist in production.)
+  let creditFailure: string | null = null;
+  try {
+    await walletApply({
+      userId,
+      amount: Number(fixedRewardAmount),
+      source: "task",
+      kind: "earned",
       description: `Survey task completed: ${surveyTask.title}`,
-      metadata: {
-        survey_task_id: surveyTaskId,
-        survey_task_completion_id: completion.id,
-        provider_transaction_id: transactionKey,
-        // NOTE: provider_revenue_usd is NOT included here (must remain admin-only)
-      } as never,
+      referenceId: deterministicReferenceId("cpx", "survey_task", transactionKey),
     });
+  } catch (err) {
+    creditFailure = err instanceof Error ? err.message : String(err);
+  }
 
-  if (creditError) {
+  if (creditFailure) {
+    // Undo what this attempt wrote so a retry from the network can pay it: the completion row
+    // (otherwise the retry only sees "duplicate") ...
+    const { error: undoError } = await db.from("survey_task_completions").delete().eq("id", completion.id);
+    // ... and the conversion row, which the generic duplicate check in processQuestTokenPostback
+    // matches on provider_transaction_id BEFORE this function runs. It is kept as an audit record
+    // but moved off the transaction id (deleting it would cascade to quest_network_completions).
+    const { error: conversionUndoError } = await supabaseAdmin
+      .from("sdk_offerwall_conversions")
+      .update({
+        status: "rejected",
+        reject_reason: "credit_failed",
+        provider_transaction_id: `${transactionKey}#credit_failed:${conversionId}`,
+        processed_at: new Date().toISOString(),
+      })
+      .eq("id", conversionId);
     await logAutomation({
       eventType: "survey_task",
       status: "error",
@@ -508,8 +546,13 @@ async function processSurveyTaskPostback(
       providerId: provider.id,
       userId,
       referenceId: conversionId,
-      message: `Failed to credit survey task reward: ${creditError.message}`,
-      context: { surveyTaskId, fixedRewardAmount },
+      message: `Failed to credit survey task reward: ${creditFailure}`,
+      context: {
+        surveyTaskId,
+        fixedRewardAmount,
+        completionRemoved: !undoError,
+        conversionReleased: !conversionUndoError,
+      },
     });
     return { ok: false, status: "rejected", reason: "credit_failed" };
   }
