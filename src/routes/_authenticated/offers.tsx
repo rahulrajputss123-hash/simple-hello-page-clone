@@ -33,7 +33,7 @@ function OffersPage() {
   useEffect(() => {
     queryClient.prefetchQuery({
       queryKey: ["sdk-offerwall-public", "all"],
-      staleTime: 5 * 60 * 1000,
+      staleTime: 10 * 60 * 1000,
     });
   }, [queryClient]);
 

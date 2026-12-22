@@ -98,7 +98,9 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     queryKey: advertiserOverviewKey(userId),
     queryFn: () => fetchOverview(),
     enabled: Boolean(userId),
-    staleTime: 15_000,
+    // Once per session for everyone; advertiser screens call refreshOverview() after changes.
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
     retry: 1,
   });
 

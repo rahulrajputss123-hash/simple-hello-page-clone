@@ -87,27 +87,8 @@ export function FeaturedOffers({
 
   const sentinelRef = useRef<HTMLDivElement>(null);
 
-  // Prefetch the "all" feed when "home" scope mounts - delayed to avoid competing with first load
-  useEffect(() => {
-    if (scope === "home") {
-      const prefetch = () => {
-        queryClient.prefetchQuery({
-          queryKey: ["featured-feed", "all"],
-          queryFn: () => fetchFeed({ data: { scope: "all" } }),
-          staleTime: 5 * 60 * 1000,
-        });
-      };
-
-      // Use requestIdleCallback with setTimeout fallback
-      if (typeof requestIdleCallback !== "undefined") {
-        const id = requestIdleCallback(prefetch);
-        return () => cancelIdleCallback(id);
-      } else {
-        const timeout = setTimeout(prefetch, 2500);
-        return () => clearTimeout(timeout);
-      }
-    }
-  }, [scope, queryClient, fetchFeed]);
+  // No "all" prefetch on Home: it fired a second getFeaturedFeed on every app open. The Offers
+  // page shows its persisted copy instantly (feed-persist) and refreshes it when opened.
 
   // Progressive loading with IntersectionObserver
   useEffect(() => {

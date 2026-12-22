@@ -76,6 +76,8 @@ async function handle(request: Request) {
         imagesConverted: 0,
         imagesFailed: 0,
         imagesCpuMs: 0,
+        skippedBreaker: 0,
+        breakerTripped: [],
         durationMs: Date.now() - startedAt,
       },
       { status: 500 },

@@ -405,7 +405,12 @@ async function refreshProviderCountry(
   // Adapters do not accept an AbortSignal, so the timeout is a Promise.race: on timeout we throw
   // before any DB write, and the late adapter result (if any) is discarded.
   const fetchCpu = cpuMark();
-  const fetchPromise = adapter.fetchOffers(provider, { country, ip: ip ?? undefined });
+  const fetchPromise = adapter.fetchOffers(provider, {
+    country,
+    ...(ip ? { ip } : {}),
+    // Cron (metrics passed): adapters with their own timeout/retry use the cron cap, no retry.
+    ...(metrics && fetchTimeoutMs ? { fetchTimeoutMs, noRetry: true } : {}),
+  });
   const fetched = fetchTimeoutMs
     ? await withTimeout(fetchPromise, fetchTimeoutMs, `${provider.slug} fetch timed out after ${fetchTimeoutMs}ms`)
     : await fetchPromise;
@@ -583,6 +588,17 @@ async function refreshProviderCountry(
 const REFRESH_LOCK_SECONDS = 120;
 const REFRESH_COOLDOWN_SECONDS = 600;
 const PROVIDER_FETCH_TIMEOUT_MS = 25_000;
+/** Cron only: per-provider fetch cap (no retry inside adapters). User-triggered stays 25 s. */
+const CRON_PROVIDER_FETCH_TIMEOUT_MS = 20_000;
+/** Cron only: after this many timeout/network failures of one provider in a run, skip its rest. */
+const CRON_PROVIDER_BREAKER_FAILURES = 2;
+
+/** Timeout or network-level failure (not an auth/parse/business error). */
+function isTimeoutOrNetworkFailure(message: string): boolean {
+  return /timed out|timeout|network error|fetch failed|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|other side closed/i.test(
+    message,
+  );
+}
 
 const OFFERS_UPSERT_CHUNK = 500;
 /** External ids per existing-offers lookup query (kept well under URL limits). */
@@ -752,9 +768,10 @@ async function runClaimedRefresh(
   ip?: string | null,
   taskTimeoutMs?: number,
   metrics?: RefreshMetrics,
+  fetchTimeoutMs: number = PROVIDER_FETCH_TIMEOUT_MS,
 ): Promise<ClaimedRefreshResult> {
   try {
-    const run = refreshProviderCountry(provider, country, settings, ip, PROVIDER_FETCH_TIMEOUT_MS, metrics);
+    const run = refreshProviderCountry(provider, country, settings, ip, fetchTimeoutMs, metrics);
     const list = taskTimeoutMs
       ? await withTimeout(run, taskTimeoutMs, `${provider.slug} ${country} task exceeded ${taskTimeoutMs}ms`)
       : await run;
@@ -1628,6 +1645,10 @@ export type FeedRefreshSummary = {
   imagesFailed: number;
   /** process.cpuUsage() delta around the image work only (sync step + backfill), ms. */
   imagesCpuMs: number;
+  /** Tasks skipped because their provider hit the per-run breaker (2 timeouts/network errors). */
+  skippedBreaker: number;
+  /** Providers whose breaker tripped in this run. */
+  breakerTripped: string[];
 };
 
 /** Image backfill per cron run: max images, and the start-budget it needs to begin. */
@@ -1697,6 +1718,8 @@ export async function refreshAllFeedsImpl(
     imagesConverted: 0,
     imagesFailed: 0,
     imagesCpuMs: 0,
+    skippedBreaker: 0,
+    breakerTripped: [],
   };
   const totalCpu = cpuMark();
   const metrics: RefreshMetrics = {
@@ -1724,6 +1747,7 @@ export async function refreshAllFeedsImpl(
     console.log(
       `[refreshAllFeedsImpl] run: processed=${summary.processed} refreshed=${summary.refreshed.length} ` +
         `errors=${summary.errors.length} skippedLocked=${summary.skippedLocked} skippedBudget=${summary.skippedBudget} ` +
+        `skippedBreaker=${summary.skippedBreaker} breaker=[${summary.breakerTripped.join(",")}] ` +
         `snapshots=${summary.snapshotsBuilt} durationMs=${summary.durationMs} dbRoundTrips=${summary.dbRoundTrips} ` +
         `cpuMs total=${summary.cpu.totalMs} fetchParse=${summary.cpu.fetchParseMs} dbWrites=${summary.cpu.dbWritesMs} ` +
         `snapshots=${summary.cpu.snapshotsMs} images converted=${summary.imagesConverted} ` +
@@ -1734,16 +1758,22 @@ export async function refreshAllFeedsImpl(
   if (!providers.length) return finish();
 
   const [{ data: cacheRows }, topCountries] = await Promise.all([
-    supabaseAdmin.from("offer_feed_cache").select("country, provider_id, expires_at"),
+    supabaseAdmin.from("offer_feed_cache").select("country, provider_id, expires_at, consecutive_failures"),
     topUserCountries(),
   ]);
 
   const now = Date.now();
   const providerById = new Map(providers.map((p) => [p.id, p]));
   const expiresByKey = new Map<string, number>();
+  // Providers with any row that failed last time (consecutive_failures > 0) are refreshed LAST,
+  // so healthy providers always finish inside the budget.
+  const providersFailedLastRun = new Set<string>();
   for (const row of cacheRows ?? []) {
     const c = normalizeCountry(row.country);
     if (c) expiresByKey.set(`${row.provider_id}:${c}`, new Date(row.expires_at).getTime());
+    if (Number((row as { consecutive_failures?: number | null }).consecutive_failures ?? 0) > 0) {
+      providersFailedLastRun.add(row.provider_id);
+    }
   }
   const needsRefresh = (providerId: string, country: string) => {
     if (force) return true;
@@ -1781,6 +1811,17 @@ export async function refreshAllFeedsImpl(
     .sort((a, b) => a.expiresAt - b.expiresAt);
   for (const t of rest) enqueue(t.provider, t.country);
 
+  // Stable partition: healthy providers first (keeping the order above), failed-last-run last.
+  {
+    const healthy = tasks.filter((t) => !providersFailedLastRun.has(t.provider.id));
+    const failing = tasks.filter((t) => providersFailedLastRun.has(t.provider.id));
+    tasks.length = 0;
+    tasks.push(...healthy, ...failing);
+  }
+
+  // Per-run breaker: provider id -> timeout/network failures in THIS run.
+  const runFailures = new Map<string, number>();
+
   // GemiAd allows 5 requests/min: space its requests 12 s apart (shared across workers).
   const gemiAdDelay = 12_000;
   let nextGemiAdAt = 0;
@@ -1795,6 +1836,11 @@ export async function refreshAllFeedsImpl(
       const task = tasks[cursor++];
       if (!task) return;
       const { provider, country } = task;
+
+      if ((runFailures.get(provider.id) ?? 0) >= CRON_PROVIDER_BREAKER_FAILURES) {
+        summary.skippedBreaker++;
+        continue;
+      }
 
       if (provider.slug === "gemiad") {
         const wait = Math.max(0, nextGemiAdAt - Date.now());
@@ -1815,8 +1861,24 @@ export async function refreshAllFeedsImpl(
       }
 
       summary.processed++;
-      const result = await runClaimedRefresh(provider, country, settings, null, CRON_TASK_TIMEOUT_MS, metrics);
+      const result = await runClaimedRefresh(
+        provider,
+        country,
+        settings,
+        null,
+        CRON_TASK_TIMEOUT_MS,
+        metrics,
+        CRON_PROVIDER_FETCH_TIMEOUT_MS,
+      );
       if (!result.ok) logRefreshFailure(provider, country, result);
+      if (!result.ok && isTimeoutOrNetworkFailure(result.message)) {
+        const n = (runFailures.get(provider.id) ?? 0) + 1;
+        runFailures.set(provider.id, n);
+        if (n === CRON_PROVIDER_BREAKER_FAILURES) {
+          summary.breakerTripped.push(provider.slug);
+          console.warn(`[refreshAllFeedsImpl] breaker: skipping remaining ${provider.slug} rows this run after ${n} timeouts/network errors`);
+        }
+      }
       if (result.ok) {
         summary.refreshed.push({ provider: provider.slug, country, count: result.count });
       } else {
