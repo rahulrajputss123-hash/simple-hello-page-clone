@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { ArrowDownToLine, ArrowRightLeft, Check, Plus, Receipt, ShieldCheck, Wallet } from "lucide-react";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { track } from "@/lib/analytics/track";
 
@@ -233,6 +233,13 @@ function MoveToCampBalanceSection({
   );
 }
 
+type CancelReason = "waited_too_long" | "change_amount" | "other";
+const CANCEL_REASONS: Array<{ value: CancelReason; label: string }> = [
+  { value: "waited_too_long", label: "Waited too long" },
+  { value: "change_amount", label: "Need to change the amount" },
+  { value: "other", label: "Other" },
+];
+
 function WalletPage() {
   const { session, profile } = useAuth();
   const queryClient = useQueryClient();
@@ -242,6 +249,9 @@ function WalletPage() {
   const [amount, setAmount] = useState("");
   const [methodId, setMethodId] = useState<string>("");
   const [methodOpen, setMethodOpen] = useState(false);
+  /** Pending withdrawal the user is about to cancel + optional reason (analytics only). */
+  const [cancelTarget, setCancelTarget] = useState<{ id: string; reason: CancelReason | "" } | null>(null);
+  const withdrawViewed = useRef(false);
   /** Bumped on a successful withdrawal to replay the one-shot burst. Display-only. */
   const [burstKey, setBurstKey] = useState(0);
   // Add-payout-method draft state.
@@ -335,11 +345,6 @@ function WalletPage() {
     mutationFn: () => {
       const withdrawAmount = Number(amount);
       
-      // Track withdraw view (when user opens withdraw dialog)
-      track("withdraw_view", {
-        amount_bucket: bucketAmount(withdrawAmount),
-        balance_bucket: bucketAmount(balance),
-      });
       
       return withdraw({ data: { amount: withdrawAmount, payoutMethodId: methodId } });
     },
@@ -363,8 +368,10 @@ function WalletPage() {
   });
 
   const cancelRequest = useMutation({
-    mutationFn: (id: string) => cancel({ data: { id } }),
-    onSuccess: () => {
+    mutationFn: (vars: { id: string; reason: CancelReason | "" }) => cancel({ data: { id: vars.id } }),
+    onSuccess: (_data, vars) => {
+      track("withdraw_cancel", { reason: vars.reason || "none" });
+      setCancelTarget(null);
       toast.success("Request cancelled and funds returned.");
       void queryClient.invalidateQueries({ queryKey: ["withdrawals", session?.user.id] });
       void queryClient.invalidateQueries({ queryKey: ["transactions", session?.user.id] });
@@ -604,6 +611,12 @@ function WalletPage() {
             inputMode="decimal"
             value={amount}
             onChange={(event) => setAmount(event.target.value)}
+            onFocus={() => {
+              // User started a withdrawal: count it once per page visit.
+              if (withdrawViewed.current) return;
+              withdrawViewed.current = true;
+              track("withdraw_view", { balance_bucket: bucketAmount(balance) });
+            }}
             placeholder="5.00"
           />
         </div>
@@ -704,6 +717,45 @@ function WalletPage() {
           </p>
         )}
         {burstKey > 0 && <SuccessBurst key={burstKey} />}
+        <Dialog open={cancelTarget !== null} onOpenChange={(o) => !o && !cancelRequest.isPending && setCancelTarget(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Cancel this withdrawal?</DialogTitle>
+              <DialogDescription>
+                Funds return to your wallet. Why are you cancelling? (optional)
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid gap-2" data-testid="withdraw-cancel-reasons">
+              {CANCEL_REASONS.map((r) => (
+                <button
+                  key={r.value}
+                  type="button"
+                  aria-pressed={cancelTarget?.reason === r.value}
+                  onClick={() => setCancelTarget((t) => (t ? { ...t, reason: r.value } : t))}
+                  className={`rounded-2xl border p-3 text-left text-sm transition-all ${
+                    cancelTarget?.reason === r.value
+                      ? "border-primary bg-primary/5"
+                      : "border-border bg-card hover:border-primary/40"
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setCancelTarget(null)} disabled={cancelRequest.isPending}>
+                Keep request
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={cancelRequest.isPending}
+                onClick={() => cancelTarget && cancelRequest.mutate(cancelTarget)}
+              >
+                {cancelRequest.isPending ? "Cancelling..." : "Cancel request"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
 
       <SectionHeading
@@ -743,7 +795,7 @@ function WalletPage() {
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => cancelRequest.mutate(request.id)}
+                      onClick={() => setCancelTarget({ id: request.id, reason: "" })}
                     >
                       Cancel
                     </Button>

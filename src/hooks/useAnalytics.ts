@@ -4,7 +4,12 @@
 
 import { useEffect, useRef } from "react";
 import { useRouterState } from "@tanstack/react-router";
-import { track } from "@/lib/analytics/track";
+import { track, trackSignupSourceOnce } from "@/lib/analytics/track";
+
+const PAGE_VIEW_DEDUPE_MS = 30_000;
+const SESSION_STARTED_KEY = "an_ss";
+// route -> last page_view timestamp (module scope, survives remounts)
+const lastPageView = new Map<string, number>();
 
 /**
  * Track session start on mount
@@ -17,8 +22,16 @@ export function useSessionStart() {
     if (hasTracked.current) return;
     hasTracked.current = true;
 
-    // Track session start
+    // Once per browser session (survives reloads in the same tab).
+    try {
+      if (sessionStorage.getItem(SESSION_STARTED_KEY)) return;
+      sessionStorage.setItem(SESSION_STARTED_KEY, "1");
+    } catch {
+      /* storage blocked: fall through and track once per mount */
+    }
+
     track("session_start");
+    trackSignupSourceOnce();
   }, []);
 }
 
@@ -33,13 +46,16 @@ export function usePageViewTracking() {
   useEffect(() => {
     // Skip if same page (shouldn't happen but defensive)
     if (previousPathname.current === pathname) return;
-
-    // Track page view
-    track("page_view", {
-      from: previousPathname.current || undefined,
-    });
-
+    const from = previousPathname.current;
     previousPathname.current = pathname;
+
+    // Same route again within 30 s (quick back/forward, remount): skip.
+    const now = Date.now();
+    const last = lastPageView.get(pathname);
+    if (last !== undefined && now - last < PAGE_VIEW_DEDUPE_MS) return;
+    lastPageView.set(pathname, now);
+
+    track("page_view", { from: from || undefined });
   }, [pathname]);
 }
 

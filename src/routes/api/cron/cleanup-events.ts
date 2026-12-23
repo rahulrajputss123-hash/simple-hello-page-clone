@@ -7,7 +7,7 @@ import { createFileRoute } from "@tanstack/react-router";
  * This route is used when pg_cron is not available in the Supabase instance.
  * 
  * Schedule: Daily at 2 AM UTC (0 2 * * *)
- * Auth: Authorization: Bearer must equal OFFER_FEED_CRON_SECRET (same as offer feed refresh).
+ * Auth: Authorization: Bearer must equal OFFER_FEED_CRON_SECRET or CRON_SECRET (same as offer feed refresh).
  */
 
 /** Constant-time string compare (portable — avoids node:crypto for edge/worker runtimes). */
@@ -19,15 +19,18 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 function isAuthorized(request: Request): boolean {
-  const secret = process.env["OFFER_FEED_CRON_SECRET"];
-  if (!secret) return false;
+  // Same as refresh-offer-feed: OFFER_FEED_CRON_SECRET (custom) or CRON_SECRET (sent by Vercel Cron).
+  const secrets = [process.env["OFFER_FEED_CRON_SECRET"], process.env["CRON_SECRET"]].filter(
+    (v): v is string => Boolean(v),
+  );
+  if (secrets.length === 0) return false;
   const url = new URL(request.url);
   const provided =
     request.headers.get("x-cron-secret") ??
     request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
     url.searchParams.get("secret");
   if (!provided) return false;
-  return safeEqual(provided, secret);
+  return secrets.some((secret) => safeEqual(provided, secret));
 }
 
 async function handle(request: Request) {
