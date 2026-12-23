@@ -389,7 +389,11 @@ export function QuestsManager() {
             ? {
                 networkProviderIds: state.networkProviderIds,
                 requiredCount: Number(state.requiredCount) || 3,
-                minQualifyingUsd: Number(state.minQualifyingUsd) || 0.01,
+                minQualifyingUsd: (() => {
+                  const raw = state.minQualifyingUsd.trim();
+                  const n = raw === "" ? NaN : Number(raw);
+                  return Number.isNaN(n) ? 0.01 : n;
+                })(),
                 tokenTtlHours: Number(state.tokenTtlHours) || 24,
                 rewardHoldHours: Number(state.rewardHoldHours) || 0,
                 creditOfferReward: state.creditOfferReward,
