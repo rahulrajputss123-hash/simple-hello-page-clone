@@ -7,7 +7,7 @@ import { createFileRoute } from "@tanstack/react-router";
  * Validates event names against allow-list, checks properties size,
  * and stores events with user context.
  * 
- * Auth: Optional - accepts both authenticated and anonymous events.
+ * Auth: Optional - body.access_token (Supabase JWT) is verified locally to set user_id.
  */
 
 async function handle(request: Request) {
@@ -31,20 +31,12 @@ async function handle(request: Request) {
       );
     }
 
-    // Get user ID from session if available
-    let userId: string | null = null;
-    try {
-      const { supabaseServerClient } = await import(
-        "@/integrations/supabase/client.server"
-      );
-      const {
-        data: { user },
-      } = await supabaseServerClient.auth.getUser();
-      userId = user?.id || null;
-    } catch {
-      // Anonymous user - this is fine
-      userId = null;
-    }
+    // user_id: verify the access token from the body locally (no network call). Invalid or
+    // missing token means an anonymous event, which is fine.
+    const { verifyAccessTokenLocally } = await import("@/lib/analytics/verify-jwt.server");
+    const userId = await verifyAccessTokenLocally(
+      (payload as { access_token?: unknown }).access_token,
+    );
 
     // Process events
     const { trackEventsImpl } = await import("@/lib/analytics/track.server");

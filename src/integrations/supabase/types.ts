@@ -480,6 +480,7 @@ export type Database = {
           held_balance: number;
           id: string;
           is_flagged: boolean;
+          last_seen_at: string | null;
           language: string;
           lifetime_earned: number;
           lifetime_withdrawn: number;
@@ -504,6 +505,7 @@ export type Database = {
           held_balance?: number;
           id: string;
           is_flagged?: boolean;
+          last_seen_at?: string | null;
           language?: string;
           lifetime_earned?: number;
           lifetime_withdrawn?: number;
@@ -528,6 +530,7 @@ export type Database = {
           held_balance?: number;
           id?: string;
           is_flagged?: boolean;
+          last_seen_at?: string | null;
           language?: string;
           lifetime_earned?: number;
           lifetime_withdrawn?: number;

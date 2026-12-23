@@ -14,6 +14,7 @@ export const Route = createFileRoute("/")({
       { title: LANDING_TITLE },
       { name: "description", content: LANDING_DESCRIPTION },
       { name: "robots", content: "index,follow" },
+      { name: "offerwall-verification", content: "ow-13ab977773b26992329c" },
       { property: "og:type", content: "website" },
       { property: "og:site_name", content: "CashGPT" },
       { property: "og:title", content: LANDING_TITLE },

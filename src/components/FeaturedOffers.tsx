@@ -21,6 +21,9 @@ const LOAD_MORE = 18; // Append 6 more rows each time
 // Store visible count per scope in module-level Map for scroll restoration
 const visibleCountStore = new Map<string, number>();
 
+/** Scopes whose offer_list_view was already sent this page session. */
+const viewedScopes = new Set<string>();
+
 export function FeaturedOffers({
   scope = "home",
   filter,
@@ -64,8 +67,9 @@ export function FeaturedOffers({
   }, [data, dataUpdatedAt, scope, userId]);
 
   useEffect(() => {
-    if (data?.offers) {
-      // Track offer list view
+    // Once per scope per page session (refetches must not re-fire it).
+    if (data?.offers && !viewedScopes.has(scope)) {
+      viewedScopes.add(scope);
       track("offer_list_view", {
         scope,
         country: data.country,

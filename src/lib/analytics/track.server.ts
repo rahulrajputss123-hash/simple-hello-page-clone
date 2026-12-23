@@ -31,11 +31,14 @@ const ALLOWED_EVENTS = new Set([
   "wallet_view",
   "withdraw_view",
   "withdraw_submit",
+  "withdraw_cancel",
+  "signup_source",
   "app_background",
   "client_error",
 ]);
 
 const MAX_EVENTS_PER_BATCH = 20;
+const LAST_SEEN_THROTTLE_MS = 30 * 60 * 1000;
 const MAX_PROPERTIES_SIZE = 2048; // 2KB
 
 interface IncomingEvent {
@@ -72,7 +75,7 @@ export async function trackEventsImpl(
   }> = [];
 
   // Validate batch size
-  if (!payload.events || payload.events.length === 0) {
+  if (!Array.isArray(payload.events) || payload.events.length === 0) {
     return { ok: false, accepted: 0, rejected: ["no events provided"] };
   }
 
@@ -89,6 +92,11 @@ export async function trackEventsImpl(
 
   // Validate each event
   for (const event of payload.events) {
+    // Shape guard (public endpoint)
+    if (!event || typeof event !== "object" || typeof event.event_name !== "string") {
+      rejected.push("malformed event");
+      continue;
+    }
     // Check event name is in allow-list
     if (!ALLOWED_EVENTS.has(event.event_name)) {
       rejected.push(`unknown event: ${event.event_name}`);
@@ -96,6 +104,10 @@ export async function trackEventsImpl(
     }
 
     // Validate properties size
+    if (event.properties !== undefined && (typeof event.properties !== "object" || event.properties === null || Array.isArray(event.properties))) {
+      rejected.push(`${event.event_name}: properties must be an object`);
+      continue;
+    }
     const propertiesJson = JSON.stringify(event.properties || {});
     if (propertiesJson.length > MAX_PROPERTIES_SIZE) {
       rejected.push(
@@ -110,10 +122,10 @@ export async function trackEventsImpl(
     validEvents.push({
       event_name: event.event_name,
       user_id: userId,
-      anon_id: payload.anon_id,
+      anon_id: typeof payload.anon_id === "string" ? payload.anon_id.slice(0, 64) : null,
       country,
-      device: event.device || null,
-      page: event.page || null,
+      device: typeof event.device === "string" ? event.device.slice(0, 20) : null,
+      page: typeof event.page === "string" ? event.page.slice(0, 200) : null,
       properties: sanitized,
     });
   }
@@ -130,6 +142,18 @@ export async function trackEventsImpl(
         rejected: [...rejected, "database insert failed"],
       };
     }
+  }
+
+  // Throttled last_seen_at: only from session_start, only for a verified user. One conditional
+  // UPDATE (no read); it matches no row when the user was seen in the last 30 minutes.
+  if (userId && validEvents.some((e) => e.event_name === "session_start")) {
+    const threshold = new Date(Date.now() - LAST_SEEN_THROTTLE_MS).toISOString();
+    const { error } = await supabaseAdmin
+      .from("profiles")
+      .update({ last_seen_at: new Date().toISOString() })
+      .eq("id", userId)
+      .or(`last_seen_at.is.null,last_seen_at.lt.${threshold}`);
+    if (error) console.warn("[analytics] last_seen_at update failed:", error.message);
   }
 
   return {
