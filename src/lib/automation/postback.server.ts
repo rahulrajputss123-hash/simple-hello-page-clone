@@ -1211,67 +1211,37 @@ async function processQuestTokenPostback(
     return { ok: true, status: "credited", reason: "quest_absorbed", conversionId: conversion.id };
   }
 
-  // Try to insert completion with atomic step_index assignment (with retry)
-  let stepIndex = 0;
-  let completionInserted = false;
-  let lastCompletionError: any = null;
-  
-  for (let attempt = 0; attempt < 5; attempt++) {
-    // Count existing completions to determine next step_index
-    const { data: existingCompletions } = await db
-      .from("quest_network_completions")
-      .select("step_index")
-      .eq("session_id", session.id)
-      .eq("kind", "network");
-
-    stepIndex = (existingCompletions || []).length + 1;
-
-    // Try to insert with this step_index
-    const { data: insertedCompletion, error: completionError } = await db
-      .from("quest_network_completions")
-      .insert({
-        session_id: session.id,
-        provider_id: provider.id,
-        conversion_id: conversion.id,
-        step_index: stepIndex,
-        kind: "network",
-        amount_usd: usd,
-      })
-      .select()
-      .maybeSingle();
-
-    if (!completionError && insertedCompletion) {
-      completionInserted = true;
-      break;
-    }
-
-    // Check if it's a provider duplicate (this provider already counted)
-    if (completionError.code === "23505" && completionError.message?.includes("session_provider")) {
-      await logAutomation({
-        eventType: "quest_automation",
-        status: "info",
-        source: provider.slug,
-        providerId: provider.id,
-        userId,
-        referenceId: conversion.id,
-        message: "Provider already completed for this quest session",
-        context: { questKey: session.quest_key, sessionId: session.id },
-      });
-      return { ok: true, status: "credited", reason: "quest_absorbed", conversionId: conversion.id };
-    }
-
-    // Step index collision - retry with recomputed index
-    if (completionError.code === "23505") {
-      lastCompletionError = completionError;
-      await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1))); // Backoff
-      continue;
-    }
-
-    // Other error - save and break
-    lastCompletionError = completionError;
-    break;
+  // Record the completion with an atomic step_index + per-provider provider_seq (with retry).
+  // quests.max_per_network: NULL/1 = each provider counts once, N = up to N times per session.
+  const { insertNetworkCompletion, effectiveMaxPerProvider } = await import("../quests/network-completion.server");
+  const maxPerProvider = effectiveMaxPerProvider(normalizedQuest.max_per_network);
+  const completionResult = await insertNetworkCompletion(db, {
+    sessionId: session.id,
+    providerId: provider.id,
+    conversionId: conversion.id,
+    usd,
+    maxPerProvider,
+  });
+  if (completionResult.status === "provider_limit") {
+    await supabaseAdmin
+      .from("sdk_offerwall_conversions")
+      .update({ status: "quest_absorbed", reject_reason: "provider_limit", processed_at: new Date().toISOString() })
+      .eq("id", conversion.id);
+    await logAutomation({
+      eventType: "quest_automation",
+      status: "info",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      referenceId: conversion.id,
+      message: `Provider limit reached for this quest session (${completionResult.maxPerProvider} per provider)`,
+      context: { questKey: session.quest_key, sessionId: session.id, maxPerProvider: completionResult.maxPerProvider },
+    });
+    return { ok: true, status: "credited", reason: "quest_absorbed", conversionId: conversion.id };
   }
-
+  const completionInserted = completionResult.status === "inserted";
+  const stepIndex = completionResult.status === "inserted" ? completionResult.stepIndex : 0;
+  const lastCompletionError = completionResult.status === "failed" ? completionResult.error : null;
   if (!completionInserted) {
     // Quest progress write failed after retries - fallback to normal wallet credit
     await logAutomation({
@@ -1281,7 +1251,7 @@ async function processQuestTokenPostback(
       providerId: provider.id,
       userId,
       referenceId: conversion.id,
-      message: `Failed to insert network completion after retries - falling back to normal wallet credit: ${lastCompletionError instanceof Error ? lastCompletionError.message : "unknown"}`,
+      message: `Failed to insert network completion after retries - falling back to normal wallet credit: ${lastCompletionError?.message ?? "unknown"}`,
       context: { questKey: session.quest_key, sessionId: session.id, reason: "quest_write_failed" },
     });
     
@@ -1367,7 +1337,9 @@ async function processQuestTokenPostback(
     .eq("session_id", session.id)
     .eq("kind", "network");
 
-  const distinctCount = new Set((allCompletions || []).map((c: any) => c.provider_id)).size;
+  // Each completion counts (a provider may count up to max_per_network times). With the default
+  // limit of 1 this equals the number of distinct providers, as before.
+  const distinctCount = (allCompletions || []).length;
   const requiredCount = Number(normalizedQuest.required_count ?? 3);
 
   if (distinctCount >= requiredCount) {

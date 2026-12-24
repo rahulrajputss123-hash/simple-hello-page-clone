@@ -397,6 +397,8 @@ export function QuestsManager() {
                 tokenTtlHours: Number(state.tokenTtlHours) || 24,
                 rewardHoldHours: Number(state.rewardHoldHours) || 0,
                 creditOfferReward: state.creditOfferReward,
+                // Empty = 1 (each provider counts once); stored as NULL.
+                maxPerNetwork: state.maxPerNetwork.trim() ? Number(state.maxPerNetwork) : null,
               }
             : {}),
           // Survey quest fields
@@ -714,6 +716,10 @@ export function QuestsManager() {
               ? form.networkProviderIds.length > 0 &&
                 Number(form.requiredCount) > 0 &&
                 Number(form.requiredCount) <= form.networkProviderIds.length &&
+                (form.maxPerNetwork.trim() === "" ||
+                  (Number.isInteger(Number(form.maxPerNetwork)) &&
+                    Number(form.maxPerNetwork) >= 1 &&
+                    Number(form.maxPerNetwork) <= Number(form.requiredCount))) &&
                 !form.day1AutoComplete // Block if day1AutoComplete is enabled
               : form.questType === "survey"
                 ? form.allowedNetworks.length > 0 && Number(form.requiredSurveys) > 0
@@ -776,7 +782,15 @@ export function QuestsManager() {
                         : form.questType === "network" &&
                             Number(form.requiredCount) > form.networkProviderIds.length
                           ? "Required completions cannot exceed pool size"
-                          : form.questType === "network" && form.day1AutoComplete
+                          : form.questType === "network" &&
+                              form.maxPerNetwork.trim() !== "" &&
+                              !(
+                                Number.isInteger(Number(form.maxPerNetwork)) &&
+                                Number(form.maxPerNetwork) >= 1 &&
+                                Number(form.maxPerNetwork) <= Number(form.requiredCount)
+                              )
+                            ? "Max completions per provider must be between 1 and the required count"
+                            : form.questType === "network" && form.day1AutoComplete
                             ? "Network quests cannot have Day-1 auto-complete enabled"
                             : form.questType === "survey" && form.allowedNetworks.length === 0
                               ? "Survey quest must have at least one network selected"
@@ -1584,6 +1598,19 @@ export function QuestsManager() {
                       </Field>
                     </div>
 
+                    <Field label="Max completions per provider">
+                      <Input
+                        type="number"
+                        min="1"
+                        max={Math.max(Number(form.requiredCount) || 1, 1)}
+                        value={form.maxPerNetwork}
+                        placeholder="1"
+                        onChange={(e) => setForm({ ...form, maxPerNetwork: e.target.value })}
+                      />
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Empty = 1 (each provider counts once). Up to the required completions.
+                      </p>
+                    </Field>
                     <Field label="Reward hold (hours)">
                       <Input
                         type="number"

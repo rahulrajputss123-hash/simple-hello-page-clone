@@ -4,6 +4,7 @@ import { LOCKER_MAX_URLS, SHORTLINK_MAX_STEPS } from "./coinquest";
 import { creditWallet } from "./coinquest.server";
 import { computeLockState, assertNotLocked, type LockState } from "./lock-state";
 import { normalizeQuest } from "./quest-normalize";
+import { effectiveMaxPerProvider } from "./quests/network-completion.server";
 
 /**
  * Server implementations for the DB-backed Starter Quests + Shortlink Chain quests.
@@ -476,7 +477,7 @@ export type QuestFormInput = {
   minRewardUsd?: number;
   /** Feed: minimum completion rate */
   minCompletionRate?: number;
-  /** Feed: max per network */
+  /** Feed: max per network. Network quest: max completions per provider per session (1..requiredCount, NULL = 1). */
   maxPerNetwork?: number | null;
   /** Feed: blocked domains */
   blockedDomains?: string[];
@@ -584,6 +585,17 @@ export async function upsertQuestImpl(input: QuestFormInput) {
     throw new Error("An earning-locked quest requires a positive required amount.");
   }
 
+  if (input.questType === "network" && input.maxPerNetwork != null) {
+    if (
+      !Number.isInteger(input.maxPerNetwork) ||
+      input.maxPerNetwork < 1 ||
+      input.maxPerNetwork > input.requiredCount
+    ) {
+      throw new Error(
+        `Max completions per provider must be between 1 and the required count (${input.requiredCount}).`,
+      );
+    }
+  }
   const isFeedQuest =
     input.questType === "feed_ptc" ||
     input.questType === "feed_shortlink" ||
@@ -626,7 +638,8 @@ export async function upsertQuestImpl(input: QuestFormInput) {
     feed_provider_ids: isFeedQuest ? (input.feedProviderIds ?? []) : [],
     min_reward_usd: isFeedQuest ? (input.minRewardUsd ?? 0) : 0,
     min_completion_rate: isFeedQuest ? (input.minCompletionRate ?? 50) : 50,
-    max_per_network: isFeedQuest ? (input.maxPerNetwork ?? null) : null,
+    max_per_network:
+      isFeedQuest || input.questType === "network" ? (input.maxPerNetwork ?? null) : null,
     blocked_domains: isFeedQuest ? (input.blockedDomains ?? []) : [],
     token_ttl_hours:
       input.questType === "network"
@@ -2269,16 +2282,14 @@ export async function openQuestNetworkImpl(
     sessionId = newSession.id;
   }
 
-  // Check if this provider is already completed (network quest)
-  const { data: existingCompletion } = await db
+  // Check if this provider already used up its completions (max_per_network, default 1)
+  const { data: existingCompletions } = await db
     .from("quest_network_completions")
     .select("id")
     .eq("session_id", sessionId)
     .eq("provider_id", providerId)
-    .eq("kind", "network") // Filter by kind since table is shared
-    .maybeSingle();
-
-  if (existingCompletion) {
+    .eq("kind", "network"); // Filter by kind since table is shared
+  if ((existingCompletions ?? []).length >= effectiveMaxPerProvider(normalizedQuest.max_per_network)) {
     return { error: "Provider already completed in this session" };
   }
 
@@ -2448,8 +2459,16 @@ export async function getNetworkQuestProgressImpl(
     .select("provider_id")
     .eq("session_id", session.id)
     .eq("kind", "network"); // Filter by kind since table is shared
-
-  const completedProviderIds = new Set((completions ?? []).map((c: any) => c.provider_id));
+  const maxPerProvider = effectiveMaxPerProvider(normalizedQuest.max_per_network);
+  const completionsByProvider = new Map<string, number>();
+  for (const c of (completions ?? []) as Array<{ provider_id: string }>) {
+    completionsByProvider.set(c.provider_id, (completionsByProvider.get(c.provider_id) ?? 0) + 1);
+  }
+  // A provider is "done" once it used all its allowed completions.
+  const completedProviderIds = new Set(
+    [...completionsByProvider.entries()].filter(([, n]) => n >= maxPerProvider).map(([id]) => id),
+  );
+  const totalCompletions = (completions ?? []).length;
 
   // Get providers
   const { data: providers } = await db
@@ -2464,7 +2483,7 @@ export async function getNetworkQuestProgressImpl(
       logoUrl: p.logo_url,
       done: completedProviderIds.has(p.id),
     })),
-    done: completedProviderIds.size,
+    done: Math.min(totalCompletions, normalizedQuest.required_count),
     required: normalizedQuest.required_count,
   };
 }
