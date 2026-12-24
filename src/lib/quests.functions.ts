@@ -121,6 +121,17 @@ const questFormSchema = z
         "Network quest: required count must be <= pool size. Survey quest: at least one network must be selected.",
       path: ["requiredCount", "allowedNetworks"],
     },
+  )
+  .refine(
+    // Network quest: max completions per provider (NULL = 1) must be 1..required_count
+    (data) =>
+      data.questType !== "network" ||
+      data.maxPerNetwork == null ||
+      data.maxPerNetwork <= data.requiredCount,
+    {
+      message: "Max completions per provider must be between 1 and the required count.",
+      path: ["maxPerNetwork"],
+    },
   );
 
 /** Public (authenticated): active quests for the starter row + featured page.

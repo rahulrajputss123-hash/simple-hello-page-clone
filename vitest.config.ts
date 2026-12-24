@@ -41,6 +41,7 @@ export default defineConfig({
       'tests/cpalead-click-url.test.ts',
       'tests/offer-task-picker.test.ts',
       'tests/survey-task-postback-credit.test.ts',
+      'tests/network-quest-provider-limit.test.ts',
     ],
     exclude: [
       '**/node_modules/**',
