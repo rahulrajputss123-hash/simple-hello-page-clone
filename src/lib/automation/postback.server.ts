@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual, createHash } from "crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 import { payReferralMilestone } from "../coinquest.server";
-import { creditSdkConversionRpc, deterministicReferenceId, walletApply } from "../wallet/rpc.server";
+import { creditSdkConversionRpc, deterministicReferenceId, reverseSdkConversionRpc, walletApply } from "../wallet/rpc.server";
 import {
   convertSdkCurrency,
   type Json,
@@ -16,7 +16,7 @@ import { normalizeQuest } from "../quest-normalize";
 
 export type PostbackResult = {
   ok: boolean;
-  status: "credited" | "duplicate" | "rejected" | "pending";
+  status: "credited" | "duplicate" | "rejected" | "pending" | "reversed";
   reason?: string;
   reward?: number;
   conversionId?: string;
@@ -1721,6 +1721,116 @@ function mapProviderToSurveyNetwork(providerSlug: string): "cpxresearch" | "theo
 }
 
 /**
+ * Generic reversal / chargeback for SDK offerwall networks whose adapter sets `reversal: true`.
+ *
+ * Takes back exactly what the ORIGINAL credit paid (never the callback amount), once
+ * (sdk_conversion_reverse). A reversal that arrives before the credit is recorded so the credit
+ * can never happen. quest_absorbed conversions and survey-task tokens (st_) are NOT debited:
+ * they are logged for manual review.
+ *
+ * NOT undone (by design, stated in the log): referral milestone bonuses already paid for the
+ * original earning, and task-engine events (offerwall_earning). lifetime_earned IS reduced by the
+ * debited amount; the wallet balance may go negative.
+ */
+async function processSdkReversal(
+  provider: SdkOfferwallProvider,
+  req: PostbackRequest,
+  parsed: { providerTransactionId: string; providerUserRef: string; currencyAmount: number },
+  auth: { ok: boolean; reason?: string; signatureValid: boolean | null },
+): Promise<PostbackResult> {
+  if (!auth.ok) {
+    return recordRejection(provider, req, {
+      transactionId: "",
+      userRef: parsed.providerUserRef,
+      userId: null,
+      currencyAmount: parsed.currencyAmount,
+      reason: auth.reason ?? "unauthorized",
+      signatureValid: auth.signatureValid ?? false,
+      status: "rejected",
+    });
+  }
+  if (!parsed.providerTransactionId) {
+    return recordRejection(provider, req, {
+      transactionId: "",
+      userRef: parsed.providerUserRef,
+      userId: null,
+      currencyAmount: parsed.currencyAmount,
+      reason: "missing_transaction_id",
+      signatureValid: auth.signatureValid ?? null,
+      status: "rejected",
+    });
+  }
+
+  const ref = parsed.providerUserRef;
+  // Survey-task tokens: their reward is a task credit handled elsewhere. Never touch the wallet here.
+  if (ref.startsWith("st_")) {
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "warning",
+      source: provider.slug,
+      providerId: provider.id,
+      message: "Reversal for a survey-task token: no wallet debit, needs manual review",
+      context: { transactionId: parsed.providerTransactionId },
+    });
+    return { ok: true, status: "duplicate", reason: "survey_task_reversal_manual_review" };
+  }
+
+  const userId = ref.startsWith("q_") ? null : await resolveUserId(provider, ref);
+
+  let result: Awaited<ReturnType<typeof reverseSdkConversionRpc>>;
+  try {
+    result = await reverseSdkConversionRpc({
+      providerId: provider.id,
+      providerTransactionId: parsed.providerTransactionId,
+      userId,
+      description: `${provider.name} offerwall reversal`,
+    });
+  } catch (error) {
+    await logAutomation({
+      eventType: "wallet_credit",
+      status: "error",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      message: `Reversal failed: ${error instanceof Error ? error.message : "unknown"}`,
+      context: { transactionId: parsed.providerTransactionId },
+    });
+    // Not acknowledged: the network can retry.
+    return { ok: false, status: "rejected", reason: "reversal_failed" };
+  }
+
+  const manualReview = result.reason === "quest_absorbed_manual_review";
+  await logAutomation({
+    eventType: "wallet_credit",
+    status: result.reversed || manualReview ? "warning" : "info",
+    source: provider.slug,
+    providerId: provider.id,
+    userId: result.userId ?? userId,
+    referenceId: result.conversionId,
+    message: result.reversed
+      ? result.debited > 0
+        ? `Reversal applied: debited $${result.debited.toFixed(4)} (original credit)`
+        : `Reversal recorded, nothing debited (${result.reason})`
+      : manualReview
+        ? "Reversal for a quest-absorbed conversion: no wallet debit, needs manual review"
+        : `Reversal ignored: ${result.reason}`,
+    context: {
+      transactionId: parsed.providerTransactionId,
+      reason: result.reason,
+      debited: result.debited,
+      callbackAmount: parsed.currencyAmount,
+      note: "referral bonuses and task events from the original credit are not undone",
+    },
+  });
+
+  if (result.reversed) {
+    return { ok: true, status: "reversed", reason: result.reason ?? "reversed", ...(result.conversionId ? { conversionId: result.conversionId } : {}) };
+  }
+  // already reversed / manual review / other status: acknowledge so the network stops retrying.
+  return { ok: true, status: "duplicate", reason: result.reason ?? "duplicate", ...(result.conversionId ? { conversionId: result.conversionId } : {}) };
+}
+
+/**
  * Generic, provider-agnostic postback pipeline:
  * verify caller -> parse -> dedupe -> credit wallet -> referral automation -> log.
  * Works for any configured provider; adapters may override parsing/verification.
@@ -1782,6 +1892,19 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
 
   const currencyAmount = Number.isFinite(parsed.currencyAmount) ? parsed.currencyAmount : 0;
   
+  // Adapters with strictAuth: a failed verification is logged and rejected WITHOUT writing a
+  // conversion row, so an unauthenticated caller cannot pre-register (block) a real transaction id.
+  if (!auth.ok && adapter?.strictAuth) {
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "error",
+      source: provider.slug,
+      providerId: provider.id,
+      message: `Postback rejected: ${auth.reason ?? "unauthorized"}`,
+      context: { sourceIp: req.sourceIp },
+    });
+    return { ok: false, status: "rejected", reason: auth.reason ?? "unauthorized" };
+  }
   // ========== TEST-ONLY CALLBACK HANDLING (debug=true) ==========
   // If adapter returned testOnly flag (e.g. TheoremReach debug=true), log and return immediately.
   // This short-circuits BEFORE user resolution to avoid "user_not_found" errors for test callbacks.
@@ -1818,6 +1941,10 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
   }
   // ========== END TEST-ONLY HANDLING ==========
   
+  // ========== REVERSAL / CHARGEBACK (adapters that set reversal: true) ==========
+  if (parsed.reversal) {
+    return await processSdkReversal(provider, req, parsed, auth);
+  }
   // ========== NETWORK QUEST TOKEN HANDLING ==========
   // If the user ref starts with "q_" (quest) or "st_" (survey task), it's a token, not a real user ID.
   // Quest tokens let users complete offers inside quests without crediting their wallet.

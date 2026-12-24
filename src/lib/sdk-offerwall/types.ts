@@ -142,6 +142,12 @@ export type SdkOfferwallAdapter = {
   ) => JsonObject;
   /** Normalize an inbound postback into our common conversion shape. */
   parsePostback?: (provider: SdkOfferwallProvider, payload: JsonObject) => NormalizedSdkConversion;
+  /**
+   * When true and verifyPostback fails, the postback is rejected and logged WITHOUT writing a
+   * conversion row. Prevents an unauthenticated caller from pre-registering (blocking) a real
+   * transaction id. Only set by adapters that verify inside verifyPostback.
+   */
+  strictAuth?: boolean;
   /** Verify signature / caller authenticity for a postback. */
   verifyPostback?: (
     provider: SdkOfferwallProvider,
@@ -157,6 +163,11 @@ export type NormalizedSdkConversion = {
   raw: JsonObject;
   /** If true, this is a test callback (debug=true) that should not credit any user. */
   testOnly?: boolean | undefined;
+  /**
+   * If true, this callback reverses/charges back an earlier credit of providerTransactionId.
+   * Handled by processSdkReversal (debits the original credit once); never credited.
+   */
+  reversal?: boolean | undefined;
 };
 
 /** Provider currency -> USD wallet amount. Pure helper; no wallet writes here. */

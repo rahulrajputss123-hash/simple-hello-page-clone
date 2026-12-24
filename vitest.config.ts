@@ -42,6 +42,7 @@ export default defineConfig({
       'tests/offer-task-picker.test.ts',
       'tests/survey-task-postback-credit.test.ts',
       'tests/network-quest-provider-limit.test.ts',
+      'tests/sdk-reversal.test.ts',
     ],
     exclude: [
       '**/node_modules/**',

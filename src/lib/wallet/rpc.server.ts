@@ -51,7 +51,9 @@ type RpcKey =
   | "released"
   | "payout"
   | "referrer_id"
-  | "reversed";
+  | "reversed"
+  | "debited"
+  | "conversion_id";
 type RpcRow = Partial<Record<RpcKey, Json>> & { [key: string]: Json | undefined };
 
 async function callWalletRpc<N extends RpcName>(name: N, args: RpcArgs<N>): Promise<RpcRow> {
@@ -264,6 +266,46 @@ export async function creditSdkConversionRpc(input: {
     reason: str(data.reason),
     reward: num(data.reward),
     transactionId: str(data.transaction_id),
+  };
+}
+
+export type SdkConversionReverseResult = {
+  /** True when this call changed the conversion to 'reversed'. */
+  reversed: boolean;
+  /**
+   * reversed | reversed_before_credit | already_reversed | quest_absorbed_manual_review |
+   * no_wallet_credit_found | status_<other>
+   */
+  reason: string | null;
+  /** Amount taken back from the wallet: the ORIGINAL credit, never the callback amount. */
+  debited: number;
+  conversionId: string | null;
+  userId: string | null;
+};
+
+/**
+ * Reverses an offerwall conversion exactly once (sdk_conversion_reverse). Safe to call for a
+ * transaction that was never credited: a 'reversed' tombstone is stored so a later credit is
+ * blocked.
+ */
+export async function reverseSdkConversionRpc(input: {
+  providerId: string;
+  providerTransactionId: string;
+  userId?: string | null;
+  description: string;
+}): Promise<SdkConversionReverseResult> {
+  const data = await callWalletRpc("sdk_conversion_reverse", {
+    p_provider_id: input.providerId,
+    p_provider_transaction_id: input.providerTransactionId,
+    p_user_id: input.userId ?? null,
+    p_description: input.description,
+  });
+  return {
+    reversed: data.reversed === true,
+    reason: str(data.reason),
+    debited: num(data.debited),
+    conversionId: str(data.conversion_id),
+    userId: str(data.user_id),
   };
 }
 
