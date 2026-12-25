@@ -10,8 +10,9 @@
 -- NOT rejected and NOT credited; it stays 'pending' for manual review.
 --
 -- Callback URL to configure in the RapidoReach dashboard (Apps > Callback):
---   https://cashgpt.in/api/public/offerwall/rapidoreach?token=<RAPIDOREACH_CALLBACK_TOKEN>
--- (RapidoReach appends transactionId, endUserId, status, amt, offerHash, txnHash, ...)
+--   https://cashgpt.in/api/public/offerwall/rapidoreach/<RAPIDOREACH_CALLBACK_TOKEN>
+-- (token in the PATH: RapidoReach appends "?cmd=C&userId=...&transactionId=...&offerHash=...", so a
+-- "?token=" in our URL would collide with that "?")
 -- Additive and idempotent.
 -- ============================================================================
 INSERT INTO public.sdk_offerwall_providers (

@@ -86,6 +86,7 @@ vi.mock("@/lib/wallet/rpc.server", async () => {
 
 import { processSdkPostback } from "@/lib/automation/postback.server";
 import { trustedClientIp } from "@/lib/automation/client-ip";
+import { handleSdkPostbackRequest } from "@/lib/automation/sdk-postback-http.server";
 
 function cb(over: Record<string, string> = {}, ip = GOOD_IP) {
   const txId = over["transactionId"] ?? "TX-1";
@@ -242,5 +243,64 @@ describe("client IP behind Vercel", () => {
     expect(trustedClientIp(h({ "x-vercel-forwarded-for": "1.1.1.1", "x-real-ip": "2.2.2.2" }))).toBe("1.1.1.1");
     expect(trustedClientIp(h({ "x-real-ip": "2.2.2.2", "x-forwarded-for": "3.3.3.3" }))).toBe("2.2.2.2");
     expect(trustedClientIp(h({ "x-forwarded-for": "3.3.3.3, 4.4.4.4" }))).toBe("3.3.3.3");
+  });
+});
+
+describe("HTTP layer (as RapidoReach calls it)", () => {
+  /** RapidoReach appends "?cmd=C&userId=..." after the URL we configure. */
+  function http(path: string, query: Record<string, string>, headers: Record<string, string>, pathParams: Record<string, string> = {}) {
+    const qs = new URLSearchParams(query).toString();
+    return handleSdkPostbackRequest(
+      new Request(`https://cashgpt.in${path}?${qs}`, { headers }),
+      "rapidoreach",
+      pathParams,
+    );
+  }
+  const q = (over: Record<string, string> = {}) => {
+    const txId = over["transactionId"] ?? "HTTP-1";
+    return {
+      cmd: "C", status: "C", userId: "x-app-y", endUserId: USER, amt: "1.00", currencyAmt: "100",
+      offerInvitationId: txId, transactionId: txId, offerHash: md5(txId + APP_KEY), txnHash: md5(txId + APP_SECRET),
+      intergrationMethod: "IFRAME", ...over,
+    };
+  };
+
+  it("token in the URL PATH + official IP behind Vercel -> 200 and credited", async () => {
+    const res = await http("/api/public/offerwall/rapidoreach/" + TOKEN, q(), { "x-real-ip": GOOD_IP }, { token: TOKEN });
+    expect(res.status).toBe(200);
+    expect(fakes.credit).toHaveBeenCalledTimes(1);
+  });
+
+  it("an outside IP is rejected (400) even with a valid token and hashes", async () => {
+    const res = await http("/api/public/offerwall/rapidoreach/" + TOKEN, q(), { "x-real-ip": "8.8.8.8" }, { token: TOKEN });
+    expect(res.status).toBe(400);
+    expect(fakes.credit).not.toHaveBeenCalled();
+    expect(db.conversions).toHaveLength(0);
+  });
+
+  it("spoofing cf-connecting-ip / a fake first x-forwarded-for does not help", async () => {
+    const res = await http("/api/public/offerwall/rapidoreach/" + TOKEN, q(), { "x-real-ip": "8.8.8.8", "cf-connecting-ip": GOOD_IP }, { token: TOKEN });
+    expect(res.status).toBe(400);
+    expect(fakes.credit).not.toHaveBeenCalled();
+  });
+
+  it("a wrong path token is rejected", async () => {
+    const res = await http("/api/public/offerwall/rapidoreach/wrong", q(), { "x-real-ip": GOOD_IP }, { token: "wrong" });
+    expect(res.status).toBe(400);
+    expect(fakes.credit).not.toHaveBeenCalled();
+  });
+
+  it("the ?token= query form still works for the generic route", async () => {
+    const res = await http("/api/public/offerwall/rapidoreach", { ...q({ transactionId: "HTTP-Q" }), token: TOKEN }, { "x-real-ip": GOOD_IP });
+    expect(res.status).toBe(200);
+    expect(fakes.credit).toHaveBeenCalledTimes(1);
+  });
+
+  it("screenout is acknowledged with 200 but pays nothing; the dashboard test callback pays nothing", async () => {
+    const f = await http("/api/public/offerwall/rapidoreach/" + TOKEN, q({ cmd: "F", status: "F", transactionId: "HTTP-F" }), { "x-real-ip": GOOD_IP }, { token: TOKEN });
+    expect(f.status).toBe(200);
+    const t = await http("/api/public/offerwall/rapidoreach/" + TOKEN, q({ transactionId: "TEST-HTTP-T", test: "1" }), { "x-real-ip": GOOD_IP }, { token: TOKEN });
+    expect(t.status).toBe(200);
+    expect(fakes.credit).not.toHaveBeenCalled();
   });
 });
