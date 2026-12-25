@@ -30,6 +30,11 @@ export type PostbackRequest = {
   sourceIp: string | null;
 };
 
+/** Copy of postback params without the secret-carrying keys. */
+function redactParams(params: Record<string, string>, keys: string[] | undefined): Record<string, string> {
+  if (!keys || keys.length === 0) return params;
+  return Object.fromEntries(Object.entries(params).filter(([k]) => !keys.includes(k)));
+}
 function secretValue(ref: string | null | undefined): string | null {
   if (!ref) return null;
   return process.env[ref] ?? null;
@@ -1861,7 +1866,7 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
       source: provider.slug,
       providerId: provider.id,
       message: "Postback received for a disabled provider",
-      context: { params: req.params as JsonObject },
+      context: { params: redactParams(req.params, getSdkAdapter(provider.slug)?.sensitiveParams) as JsonObject },
     });
     return { ok: false, status: "rejected", reason: "provider_disabled" };
   }
@@ -1874,6 +1879,7 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
           rawBody: req.rawBody,
           headers: req.headers,
           sourceIp: req.sourceIp,
+          params: req.params,
         }),
         reason: "invalid_signature",
         signatureValid: true as boolean | null,
@@ -1891,7 +1897,10 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
       };
 
   const currencyAmount = Number.isFinite(parsed.currencyAmount) ? parsed.currencyAmount : 0;
-  
+  // Secrets (callback token, hashes) were used above for verification; never store or log them.
+  if (adapter?.sensitiveParams?.length) {
+    req = { ...req, params: redactParams(req.params, adapter.sensitiveParams) };
+  }
   // Adapters with strictAuth: a failed verification is logged and rejected WITHOUT writing a
   // conversion row, so an unauthenticated caller cannot pre-register (block) a real transaction id.
   if (!auth.ok && adapter?.strictAuth) {
@@ -2066,13 +2075,35 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
 
   // --- Reward + wallet credit ----------------------------------------------
   const reward = convertSdkCurrency(provider, currencyAmount);
-
+  // Manual-review cap (provider.extra_config.manual_review_over_usd): a conversion whose network
+  // amount is above the cap is NOT rejected and NOT credited. It stays 'pending' for an admin.
+  const capRaw = provider.extra_config?.["manual_review_over_usd"];
+  const capUsd = typeof capRaw === "number" ? capRaw : Number(capRaw);
+  const networkUsd = currencyAmount / (Number(provider.currency_per_usd) || 1);
+  if (Number.isFinite(capUsd) && capUsd > 0 && networkUsd > capUsd) {
+    await supabaseAdmin
+      .from("sdk_offerwall_conversions")
+      .update({ reject_reason: "manual_review_amount_cap" })
+      .eq("id", claim.data.id)
+      .eq("status", "pending");
+    await logAutomation({
+      eventType: "sdk_postback",
+      status: "warning",
+      source: provider.slug,
+      providerId: provider.id,
+      userId,
+      referenceId: claim.data.id,
+      message: `Conversion $${networkUsd.toFixed(2)} is above the $${capUsd.toFixed(2)} cap: left pending for manual review`,
+      context: { transactionId: transactionKey, networkUsd, capUsd },
+    });
+    return { ok: true, status: "pending", reason: "manual_review", conversionId: claim.data.id };
+  }
   if (reward <= 0) {
     await supabaseAdmin
       .from("sdk_offerwall_conversions")
       .update({
         status: "rejected",
-        reject_reason: "zero_reward",
+        reject_reason: parsed.noCreditReason ?? "zero_reward",
         processed_at: new Date().toISOString(),
       })
       .eq("id", claim.data.id)
@@ -2084,10 +2115,12 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
       providerId: provider.id,
       userId,
       referenceId: claim.data.id,
-      message: "Conversion produced a zero reward",
+      message: parsed.noCreditReason
+        ? `Callback does not pay (${parsed.noCreditReason})`
+        : "Conversion produced a zero reward",
       context: { currencyAmount },
     });
-    return { ok: false, status: "rejected", reason: "zero_reward" };
+    return { ok: false, status: "rejected", reason: parsed.noCreditReason ?? "zero_reward" };
   }
 
   // Wallet credit + ledger row + conversion -> 'credited' commit together

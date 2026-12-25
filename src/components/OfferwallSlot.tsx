@@ -6,7 +6,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
-import { getOfferwallMeSignedUrl, getTheoremReachSignedUrl, getToroxWallUrl, listSdkOfferwallProviders } from "@/lib/sdk-offerwall.functions";
+import { getOfferwallMeSignedUrl, getRapidoReachWallUrl, getTheoremReachSignedUrl, getToroxWallUrl, listSdkOfferwallProviders } from "@/lib/sdk-offerwall.functions";
 import { startActiveTimeGrace } from "@/lib/quests.functions";
 
 function buildOfferwallUrl(slug: string, appId: string, userId: string): string | null {
@@ -37,6 +37,10 @@ function buildOfferwallUrl(slug: string, appId: string, userId: string): string 
   }
   if (slug === "torox") {
     // Return placeholder - actual signed URL is fetched on click via server function
+    return "signed-url-required";
+  }
+  if (slug === "rapidoreach") {
+    // The UID checksum needs the server-only App Key, so the URL is fetched on click.
     return "signed-url-required";
   }
   if (slug === "gemiad") {
@@ -78,6 +82,7 @@ const OfferwallCard = memo(function OfferwallCard({
   const fetchOfferwallMeUrl = useServerFn(getOfferwallMeSignedUrl);
   const fetchTheoremReachUrl = useServerFn(getTheoremReachSignedUrl);
   const fetchToroxUrl = useServerFn(getToroxWallUrl);
+  const fetchRapidoReachUrl = useServerFn(getRapidoReachWallUrl);
   const startGrace = useServerFn(startActiveTimeGrace);
 
   const handleError = useCallback(() => {
@@ -112,6 +117,8 @@ const OfferwallCard = memo(function OfferwallCard({
         signedUrl = await fetchTheoremReachUrl({});
       } else if (providerSlug === "torox") {
         signedUrl = await fetchToroxUrl({});
+      } else if (providerSlug === "rapidoreach") {
+        signedUrl = await fetchRapidoReachUrl({});
       } else {
         throw new Error("Unknown signed URL provider");
       }
@@ -125,7 +132,7 @@ const OfferwallCard = memo(function OfferwallCard({
     } finally {
       setLoading(false);
     }
-  }, [fetchOfferwallMeUrl, fetchTheoremReachUrl, fetchToroxUrl, loading, activeTimeQuestKey, startGrace, provider.id]);
+  }, [fetchOfferwallMeUrl, fetchTheoremReachUrl, fetchToroxUrl, fetchRapidoReachUrl, loading, activeTimeQuestKey, startGrace, provider.id]);
 
   return (
     <article
@@ -155,7 +162,7 @@ const OfferwallCard = memo(function OfferwallCard({
           <p className="text-xs text-muted-foreground">{provider.tagline}</p>
         </div>
         {url ? (
-          slug === "offerwallme" || slug === "theoremreach" || slug === "torox" ? (
+          slug === "offerwallme" || slug === "theoremreach" || slug === "torox" || slug === "rapidoreach" ? (
             <Button 
               size="sm" 
               variant="jade" 

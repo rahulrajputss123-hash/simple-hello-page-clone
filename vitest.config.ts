@@ -43,6 +43,7 @@ export default defineConfig({
       'tests/survey-task-postback-credit.test.ts',
       'tests/network-quest-provider-limit.test.ts',
       'tests/sdk-reversal.test.ts',
+      'tests/rapidoreach.test.ts',
     ],
     exclude: [
       '**/node_modules/**',

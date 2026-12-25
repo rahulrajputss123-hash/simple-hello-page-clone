@@ -179,6 +179,17 @@ export const getTheoremReachSignedUrl = createServerFn({ method: "POST" })
   }));
 
 /**
+ * Signed wall URL for RapidoReach (UID checksum uses the server-only App Key).
+ * Uses the authenticated user ID from context (never accepts userId from client).
+ */
+export const getRapidoReachWallUrl = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(withServerTiming("getRapidoReachWallUrl", async ({ context }) => {
+    const { getRapidoReachWallUrlImpl } = await import("./sdk-offerwall/admin.server");
+    return getRapidoReachWallUrlImpl(context.userId);
+  }));
+
+/**
  * Generate a signed wall URL for Torox by calling their session endpoint.
  * Uses the authenticated user ID from context (never accepts userId from client).
  */

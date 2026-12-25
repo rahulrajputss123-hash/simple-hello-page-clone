@@ -1,19 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { trustedClientIp } from "@/lib/automation/client-ip";
 
 /**
  * Generic SDK offerwall postback endpoint.
  * Providers may call it with GET (query string) or POST (form / JSON body).
  * Caller verification, dedupe and crediting live in the automation pipeline.
  */
-
-function clientIp(request: Request): string | null {
-  const header =
-    request.headers.get("cf-connecting-ip") ??
-    request.headers.get("x-real-ip") ??
-    request.headers.get("x-forwarded-for");
-  if (!header) return null;
-  return header.split(",")[0]?.trim() ?? null;
-}
 
 function headerMap(request: Request): Record<string, string> {
   const out: Record<string, string> = {};
@@ -66,7 +58,7 @@ async function handle(request: Request, slug: string) {
     params,
     rawBody,
     headers: headerMap(request),
-    sourceIp: clientIp(request),
+    sourceIp: trustedClientIp(request.headers),
   });
 
   const status = result.ok ? 200 : result.status === "rejected" ? 400 : 200;
@@ -87,6 +79,13 @@ async function handle(request: Request, slug: string) {
     // Only invalid signature or unknown user returns 400
     const responseStatus = result.ok || result.status === "duplicate" || result.reason === "zero_reward" ? 200 : 400;
     return Response.json(result, { status: responseStatus });
+  }
+  if (slug === "rapidoreach") {
+    // RapidoReach treats only HTTP 200 as delivered and retries anything else. Valid callbacks that
+    // intentionally pay nothing (screenout, overquota, test, pending manual review) are still 200.
+    const noPay = ["zero_reward", "screenout", "overquota", "unknown_status", "test_callback"];
+    const delivered = result.ok || result.status === "duplicate" || (result.reason ? noPay.includes(result.reason) : false);
+    return Response.json(result, { status: delivered ? 200 : 400 });
   }
   if (slug === "torox") {
     // Torox requires "1" for success/duplicate, "0" for failure

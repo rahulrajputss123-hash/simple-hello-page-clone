@@ -2389,6 +2389,10 @@ export async function buildQuestOfferwallUrl(token: string, provider: any): Prom
     const { getToroxWallUrlImpl } = await import("./sdk-offerwall/admin.server");
     return getToroxWallUrlImpl(token);
   }
+  if (slug === "rapidoreach") {
+    const { getRapidoReachWallUrlImpl } = await import("./sdk-offerwall/admin.server");
+    return getRapidoReachWallUrlImpl(token);
+  }
 
   throw new Error(`Unsupported provider slug: ${slug}`);
 }
