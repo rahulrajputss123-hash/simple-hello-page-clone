@@ -80,10 +80,10 @@ async function handle(request: Request, slug: string) {
     const responseStatus = result.ok || result.status === "duplicate" || result.reason === "zero_reward" ? 200 : 400;
     return Response.json(result, { status: responseStatus });
   }
-  if (slug === "rapidoreach") {
-    // RapidoReach treats only HTTP 200 as delivered and retries anything else. Valid callbacks that
+  if (slug === "rapidoreach" || slug === "playtime") {
+    // RapidoReach / Playtime treat only HTTP 200 as delivered and retries anything else. Valid callbacks that
     // intentionally pay nothing (screenout, overquota, test, pending manual review) are still 200.
-    const noPay = ["zero_reward", "screenout", "overquota", "unknown_status", "test_callback"];
+    const noPay = ["zero_reward", "screenout", "overquota", "unknown_status", "test_callback", "api_callback_not_credited", "unsupported_callback_type"];
     const delivered = result.ok || result.status === "duplicate" || (result.reason ? noPay.includes(result.reason) : false);
     return Response.json(result, { status: delivered ? 200 : 400 });
   }

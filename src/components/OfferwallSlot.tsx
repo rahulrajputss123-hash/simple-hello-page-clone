@@ -43,6 +43,12 @@ function buildOfferwallUrl(slug: string, appId: string, userId: string): string 
     // The UID checksum needs the server-only App Key, so the URL is fetched on click.
     return "signed-url-required";
   }
+  if (slug === "playtime") {
+    return `https://web.playtimeads.com/index.php?app_id=${encodeURIComponent(appId)}&user_id=${encodeURIComponent(userId)}`;
+  }
+  if (slug === "taskwall") {
+    return `https://wall.taskwall.ai/task/${encodeURIComponent(appId)}?uid=${encodeURIComponent(userId)}`;
+  }
   if (slug === "gemiad") {
     return `https://gemiwall.com/${appId}/${encodeURIComponent(userId)}`;
   }
