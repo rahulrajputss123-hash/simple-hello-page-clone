@@ -1700,9 +1700,8 @@ export async function adminListWithdrawalsImpl(input: AdminListWithdrawalsInput)
   const userIds = [...new Set((result.data ?? []).map((w) => w.user_id))];
   const profiles = await supabaseAdmin
     .from("profiles")
-    .select("id, name, email")
+    .select("id, name, email, wallet_balance, held_balance")
     .in("id", userIds);
-
   const byId = new Map((profiles.data ?? []).map((p) => [p.id, p]));
 
   // Fetch Binance Pay duplicate info
@@ -1748,6 +1747,7 @@ export async function adminListWithdrawalsImpl(input: AdminListWithdrawalsInput)
     withdrawals: (result.data ?? []).map((w) => ({
       ...w,
       user: byId.get(w.user_id) ?? null,
+      balanceWarning: withdrawalBalanceWarning(w.status, Number(w.amount), byId.get(w.user_id)?.wallet_balance),
       hasDuplicateBinancePay:
         w.method_type === "binance_pay" &&
         w.payout_method_id &&
@@ -1761,6 +1761,29 @@ export async function adminListWithdrawalsImpl(input: AdminListWithdrawalsInput)
   };
 }
 
+/**
+ * Admin approval warning. A pending withdrawal only HOLDS funds (held_balance); wallet_balance is
+ * debited when it is settled. If a later reversal/chargeback (or anything else) pushed
+ * wallet_balance below the amount, approving would pay out money the user no longer has.
+ */
+export type WithdrawalBalanceWarning = {
+  kind: "negative" | "insufficient";
+  walletBalance: number;
+  /** How much the wallet is short of the withdrawal amount. */
+  shortBy: number;
+} | null;
+export function withdrawalBalanceWarning(
+  status: string,
+  amount: number,
+  walletBalance: number | string | null | undefined,
+): WithdrawalBalanceWarning {
+  if (status !== "pending" || walletBalance == null) return null;
+  const balance = Number(walletBalance);
+  if (!Number.isFinite(balance) || !Number.isFinite(amount)) return null;
+  if (balance < 0) return { kind: "negative", walletBalance: balance, shortBy: Math.round((amount - balance) * 100) / 100 };
+  if (balance < amount) return { kind: "insufficient", walletBalance: balance, shortBy: Math.round((amount - balance) * 100) / 100 };
+  return null;
+}
 type AdminListClaimsInput = {
   status?: "pending" | "approved" | "rejected" | "all";
   page?: number;

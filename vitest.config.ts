@@ -44,6 +44,7 @@ export default defineConfig({
       'tests/network-quest-provider-limit.test.ts',
       'tests/sdk-reversal.test.ts',
       'tests/rapidoreach.test.ts',
+      'tests/withdrawal-balance-warning.test.ts',
     ],
     exclude: [
       '**/node_modules/**',
