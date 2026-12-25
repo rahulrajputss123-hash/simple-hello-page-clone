@@ -142,10 +142,27 @@ export type SdkOfferwallAdapter = {
   ) => JsonObject;
   /** Normalize an inbound postback into our common conversion shape. */
   parsePostback?: (provider: SdkOfferwallProvider, payload: JsonObject) => NormalizedSdkConversion;
+  /**
+   * When true and verifyPostback fails, the postback is rejected and logged WITHOUT writing a
+   * conversion row. Prevents an unauthenticated caller from pre-registering (blocking) a real
+   * transaction id. Only set by adapters that verify inside verifyPostback.
+   */
+  strictAuth?: boolean;
+  /**
+   * Query/body parameter names that carry secrets (callback token, hashes). They are removed from
+   * the params that get stored in sdk_offerwall_conversions.raw_payload and automation_logs.
+   */
+  sensitiveParams?: string[];
   /** Verify signature / caller authenticity for a postback. */
   verifyPostback?: (
     provider: SdkOfferwallProvider,
-    input: { rawBody: string; headers: Record<string, string>; sourceIp: string | null },
+    input: {
+      rawBody: string;
+      headers: Record<string, string>;
+      sourceIp: string | null;
+      /** Merged query + body parameters of the postback. */
+      params?: Record<string, string>;
+    },
   ) => Promise<boolean> | boolean;
 };
 
@@ -157,6 +174,16 @@ export type NormalizedSdkConversion = {
   raw: JsonObject;
   /** If true, this is a test callback (debug=true) that should not credit any user. */
   testOnly?: boolean | undefined;
+  /**
+   * If true, this callback reverses/charges back an earlier credit of providerTransactionId.
+   * Handled by processSdkReversal (debits the original credit once); never credited.
+   */
+  reversal?: boolean | undefined;
+  /**
+   * Set (with currencyAmount 0) for callbacks that must never pay (screenout, overquota, ...).
+   * Used as the conversion's reject_reason instead of the generic "zero_reward".
+   */
+  noCreditReason?: string | undefined;
 };
 
 /** Provider currency -> USD wallet amount. Pure helper; no wallet writes here. */

@@ -95,6 +95,13 @@ export function appendAffSub4(
     return url.split("[USER_ID]").join(userId);
   }
 
+  // Playtime: the click URL carries the literal {clickId} placeholder (kept at sync time).
+  // The user id comes back as `user_id` in the postback.
+  if (providerSlug === "playtime") {
+    if (!url) return null;
+    if (!userId) return url;
+    return url.split("{clickId}").join(encodeURIComponent(userId));
+  }
   // CPAlead: append subid={userId}&subid2=feed for feed offers
   // (wall offers use subid2=wall, but those go through SDK wall path, not this function)
   if (providerSlug === "cpalead") {

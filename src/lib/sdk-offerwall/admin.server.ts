@@ -306,6 +306,30 @@ export async function getTheoremReachSignedUrlImpl(userId: string): Promise<stri
 }
 
 /**
+ * Signed hosted-wall URL for RapidoReach.
+ * UID = `${userId}-${appId}-${md5(`${userId}-${appId}-${appKey}`)}` (lowercase hex), URL-encoded.
+ * The App Key never leaves the server; userId always comes from the authenticated session
+ * (or a server-issued quest token), never from the client.
+ */
+export async function getRapidoReachWallUrlImpl(userId: string): Promise<string> {
+  const { data: provider, error } = await supabaseAdmin
+    .from("sdk_offerwall_providers")
+    .select("app_id")
+    .eq("slug", "rapidoreach")
+    .maybeSingle();
+  if (error) throw error;
+  const appId = provider?.app_id?.trim();
+  if (!appId) throw new Error("RapidoReach provider not configured (missing app_id)");
+  const appKey = process.env["RAPIDOREACH_APP_KEY"]?.trim();
+  if (!appKey) throw new Error("Environment variable RAPIDOREACH_APP_KEY is not configured");
+
+  const { createHash } = await import("crypto");
+  const payload = `${userId}-${appId}`;
+  const checksum = createHash("md5").update(`${payload}-${appKey}`).digest("hex");
+  return `https://www.rapidoreach.com/ofw/?userId=${encodeURIComponent(`${payload}-${checksum}`)}`;
+}
+
+/**
  * Generate a per-player wall URL for Torox by calling their session endpoint.
  * Uses the authenticated userId from context (never accepts from client).
  * Wall URL is a random per-player token and must be generated on every click.

@@ -1219,6 +1219,14 @@ function AdminPage() {
                       toast.error("Selected items require transaction hash or reference");
                       return;
                     }
+                    if (
+                      items.some((w) => w.balanceWarning) &&
+                      !window.confirm(
+                        "Some selected users have a wallet balance below their withdrawal amount (see the red warnings). Approve and pay all anyway?",
+                      )
+                    ) {
+                      return;
+                    }
                     
                     Promise.all(items.map(item => 
                       withdrawalAction.mutateAsync({
@@ -1355,6 +1363,19 @@ function AdminPage() {
                               {request.user?.name || request.user?.email || "Unknown user"} ·{" "}
                               {formatDateTime(request.created_at)}
                             </p>
+                            {request.balanceWarning && (
+                              <p
+                                role="alert"
+                                data-testid={`admin-withdrawal-balance-warning-${request.id}`}
+                                className="mt-2 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-xs font-semibold text-red-900 dark:text-red-100"
+                              >
+                                ⚠️{" "}
+                                {request.balanceWarning.kind === "negative"
+                                  ? `User's wallet balance is negative (${formatMoney(request.balanceWarning.walletBalance)}).`
+                                  : `User's wallet balance (${formatMoney(request.balanceWarning.walletBalance)}) is below this withdrawal.`}{" "}
+                                Short by {formatMoney(request.balanceWarning.shortBy)}. Check for reversals or chargebacks before paying.
+                              </p>
+                            )}
 
                             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
                               <span className="rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">
@@ -1430,15 +1451,23 @@ function AdminPage() {
                                     size="sm"
                                     variant="jade"
                                     disabled={withdrawalAction.isPending}
-                                    onClick={() =>
+                                    onClick={() => {
+                                      if (
+                                        request.balanceWarning &&
+                                        !window.confirm(
+                                          "This user's wallet balance is below the withdrawal amount. Approve and pay anyway?",
+                                        )
+                                      ) {
+                                        return;
+                                      }
                                       withdrawalAction.mutate({
                                         id: request.id,
                                         status: "approved",
                                         note: note(request.id),
                                         referenceId: reference(request.id),
                                         transactionHash: transactionHash(request.id),
-                                      })
-                                    }
+                                      });
+                                    }}
                                   >
                                     Approve & pay
                                   </Button>

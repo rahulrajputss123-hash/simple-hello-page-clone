@@ -1163,6 +1163,15 @@ export type Database = {
         };
         Returns: Json;
       };
+      sdk_conversion_reverse: {
+        Args: {
+          p_description?: string | null;
+          p_provider_id: string;
+          p_provider_transaction_id: string;
+          p_user_id?: string | null;
+        };
+        Returns: Json;
+      };
       wallet_apply: {
         Args: {
           p_allow_negative?: boolean;

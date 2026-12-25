@@ -2375,6 +2375,12 @@ export async function buildQuestOfferwallUrl(token: string, provider: any): Prom
   if (slug === "adswedmedia") {
     return `https://adswedmedia.com/offer/${appId}/${encodeURIComponent(token)}`;
   }
+  if (slug === "playtime") {
+    return `https://web.playtimeads.com/index.php?app_id=${encodeURIComponent(appId)}&user_id=${encodeURIComponent(token)}`;
+  }
+  if (slug === "taskwall") {
+    return `https://wall.taskwall.ai/task/${encodeURIComponent(appId)}?uid=${encodeURIComponent(token)}`;
+  }
 
   // Signed URL providers (offerwallme, theoremreach, torox)
   if (slug === "offerwallme") {
@@ -2388,6 +2394,10 @@ export async function buildQuestOfferwallUrl(token: string, provider: any): Prom
   if (slug === "torox") {
     const { getToroxWallUrlImpl } = await import("./sdk-offerwall/admin.server");
     return getToroxWallUrlImpl(token);
+  }
+  if (slug === "rapidoreach") {
+    const { getRapidoReachWallUrlImpl } = await import("./sdk-offerwall/admin.server");
+    return getRapidoReachWallUrlImpl(token);
   }
 
   throw new Error(`Unsupported provider slug: ${slug}`);
