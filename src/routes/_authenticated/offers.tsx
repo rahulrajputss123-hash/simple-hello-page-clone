@@ -6,7 +6,7 @@ import { useServerFn } from "@tanstack/react-start";
 
 import { AppShell } from "@/components/AppShell";
 import { FeaturedOffers } from "@/components/FeaturedOffers";
-import { OfferFilterButton, type OfferFilter } from "@/components/OfferFilterButton";
+import { OFFER_FILTERS, OfferFilterButton, type OfferFilter } from "@/components/OfferFilterButton";
 import { OfferwallSlot } from "@/components/OfferwallSlot";
 import { SectionBanner } from "@/components/SectionBanner";
 import { SectionHeading } from "@/components/SectionHeading";
@@ -21,11 +21,24 @@ export const Route = createFileRoute("/_authenticated/offers")({
       { property: "og:description", content: "Featured partner offers and offerwall networks." },
     ],
   }),
+  // ?filter=Games|Apps etc. (the Home carousels' "View all" links use it)
+  validateSearch: (search: Record<string, unknown>): { filter?: OfferFilter } => {
+    const value = typeof search["filter"] === "string" ? search["filter"] : undefined;
+    return value && (OFFER_FILTERS as string[]).includes(value) ? { filter: value as OfferFilter } : {};
+  },
   component: OffersPage,
 });
 
 function OffersPage() {
-  const [filter, setFilter] = useState<OfferFilter>("All");
+  const search = Route.useSearch();
+  const [filter, setFilter] = useState<OfferFilter>(search.filter ?? "All");
+  // Follow the URL when it changes while this page is already open.
+  useEffect(() => {
+    if (search.filter) setFilter(search.filter);
+  }, [search.filter]);
+  // Games / Apps show the full ranked section list (same order as the Home carousels);
+  // every other filter is the normal list filtered by category.
+  const feedScope = filter === "Games" ? "games" : filter === "Apps" ? "apps" : "all";
   const queryClient = useQueryClient();
   const fetchFeed = useServerFn(getFeaturedFeed);
 
@@ -63,7 +76,7 @@ function OffersPage() {
         className="!mt-4"
         action={<OfferFilterButton value={filter} onChange={setFilter} />}
       />
-      <FeaturedOffers scope="all" filter={filter} />
+      <FeaturedOffers key={feedScope} scope={feedScope} filter={feedScope === "all" ? filter : undefined} />
 
       <SectionHeading
         variant="ribbon"

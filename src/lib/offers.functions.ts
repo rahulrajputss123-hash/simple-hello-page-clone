@@ -172,7 +172,7 @@ export const deleteManualOffer = createServerFn({ method: "POST" })
 export const getFeaturedFeed = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) =>
-    z.object({ scope: z.enum(["home", "all"]).default("home") }).parse(input ?? {}),
+    z.object({ scope: z.enum(["home", "all", "games", "apps"]).default("home") }).parse(input ?? {}),
   )
   .handler(withServerTiming("getFeaturedFeed", async ({ data, context }) => {
     const { detectCountryFromRequest, detectIpFromRequest } = await import("./offers/geo.server");
@@ -313,6 +313,8 @@ export const updateOfferControls = createServerFn({ method: "POST" })
         payoutMode: z.enum(["manual", "manual_proof", "auto_postback"]).optional(),
         postbackSecretRef: z.string().trim().max(120).nullable().optional(),
         pushToBottom: z.boolean().nullable().optional(),
+        // true/false = admin decision (locks vs sync), null = back to automatic keyword classification
+        isCasino: z.boolean().nullable().optional(),
         category: z
           .enum(["App Install", "Trial", "Deals", "Survey", "Games", "Link Locker", "Shortlink"])
           .nullable()

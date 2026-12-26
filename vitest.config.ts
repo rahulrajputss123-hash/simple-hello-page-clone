@@ -45,6 +45,8 @@ export default defineConfig({
       'tests/sdk-reversal.test.ts',
       'tests/rapidoreach.test.ts',
       'tests/playtime.test.ts',
+      'tests/section-ranking.test.ts',
+      'tests/home-sections-personalize.test.ts',
       'tests/withdrawal-balance-warning.test.ts',
     ],
     exclude: [

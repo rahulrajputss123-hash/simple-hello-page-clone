@@ -13,15 +13,24 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/co
  */
 
 export type OfferFilter =
-  "All" | "App Install" | "Trial" | "Deals" | "Survey" | "Games" | "Link Locker" | "Shortlink";
+  | "All"
+  | "App Install"
+  | "Trial"
+  | "Deals"
+  | "Survey"
+  | "Games"
+  | "Apps"
+  | "Link Locker"
+  | "Shortlink";
 
-const FILTERS: OfferFilter[] = [
+export const OFFER_FILTERS: OfferFilter[] = [
   "All",
   "App Install",
   "Trial",
   "Deals",
   "Survey",
   "Games",
+  "Apps",
   "Link Locker",
   "Shortlink",
 ];
@@ -76,7 +85,7 @@ export function OfferFilterButton({
           <SheetTitle>Filter offers</SheetTitle>
         </SheetHeader>
         <ul className="mt-2 space-y-1 pb-4">
-          {FILTERS.map((filter) => {
+          {OFFER_FILTERS.map((filter) => {
             const active = value === filter;
             return (
               <li key={filter}>

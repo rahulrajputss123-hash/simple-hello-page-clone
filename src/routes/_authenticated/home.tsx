@@ -16,6 +16,7 @@ import {
 
 import { AppShell, BrandLogo } from "@/components/AppShell";
 import { FeaturedOffers } from "@/components/FeaturedOffers";
+import { HomeOfferSections } from "@/components/HomeOfferSections";
 import { OfferwallSlot } from "@/components/OfferwallSlot";
 import { SectionBanner } from "@/components/SectionBanner";
 import { SimulatedLiveActivity } from "@/components/SimulatedLiveActivity";
@@ -252,6 +253,8 @@ function HomePage() {
             />
             <FeaturedOffers scope="home" />
           </section>
+          {/* Games / Apps carousels: same cached feed response as Featured Offers */}
+          <HomeOfferSections />
 
           <SectionHeading
             variant="ribbon"

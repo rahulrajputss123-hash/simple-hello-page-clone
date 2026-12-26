@@ -28,8 +28,11 @@ export function FeaturedOffers({
   scope = "home",
   filter,
 }: {
-  /** "home" = top featured slots (geo + ranked); "all" = full ranked list for the browse page. */
-  scope?: "home" | "all";
+  /**
+   * "home" = top featured slots (geo + ranked); "all" = full ranked list for the browse page;
+   * "games" / "apps" = the complete ranked Games / Apps section ("View all" from the Home carousels).
+   */
+  scope?: "home" | "all" | "games" | "apps";
   /** Optional category filter (used only on the Offers page). Undefined → no filter. */
   filter?: OfferFilter;
 }) {
@@ -174,6 +177,7 @@ export function FeaturedOffers({
               claim_status={offer.claim_status}
               isEager={index < 6}
               isPriority={index < 3}
+              is_casino={offer.is_casino === true}
             />
           );
         })}

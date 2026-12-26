@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
+import { classifyCasino, isMultiStepPayload } from "./casino-classifier";
 import { getAdapter } from "./registry.server";
 import { computeUserReward, type NormalizedOffer, type OfferProvider } from "./provider-types";
 
@@ -53,6 +54,9 @@ function toRow(provider: OfferProvider, offer: NormalizedOffer, seenAt: string) 
     // `syncProviderImpl`), so admin edits are never overwritten.
     category,
     raw_payload: (offer.raw ?? null) as never,
+    // Section flags (is_casino is stripped for admin-locked rows in syncProviderImpl).
+    is_multi_step: isMultiStepPayload(offer.raw),
+    is_casino: classifyCasino(offer.title, offer.description),
   };
 }
 
@@ -93,12 +97,12 @@ export async function syncProviderImpl(providerId: string): Promise<SyncResult> 
     // could not distinguish sync writes from legitimate admin re-edits.
     // Paginated so providers with thousands of offers still get full coverage
     // beyond PostgREST's default row cap.
-    const manualFlags = new Map<string, { categoryManual: boolean; tagsManual: boolean }>();
+    const manualFlags = new Map<string, { categoryManual: boolean; tagsManual: boolean; casinoManual: boolean }>();
     const PAGE_SIZE = 1000;
     for (let from = 0; ; from += PAGE_SIZE) {
       const { data: page, error: pageError } = await supabaseAdmin
         .from("offers")
-        .select("external_offer_id, category_manual, tags_manual")
+        .select("external_offer_id, category_manual, tags_manual, casino_manual")
         .eq("provider_id", provider.id)
         .range(from, from + PAGE_SIZE - 1);
       if (pageError) throw pageError;
@@ -110,6 +114,7 @@ export async function syncProviderImpl(providerId: string): Promise<SyncResult> 
         manualFlags.set(row.external_offer_id, {
           categoryManual: Boolean((row as { category_manual?: boolean }).category_manual),
           tagsManual: Boolean((row as { tags_manual?: boolean }).tags_manual),
+          casinoManual: Boolean((row as { casino_manual?: boolean }).casino_manual),
         });
       }
       if (rows.length < PAGE_SIZE) break;
@@ -120,6 +125,7 @@ export async function syncProviderImpl(providerId: string): Promise<SyncResult> 
       const flags = manualFlags.get(o.externalOfferId);
       if (flags?.categoryManual) delete row["category"];
       if (flags?.tagsManual) delete row["tags"];
+      if (flags?.casinoManual) delete row["is_casino"];
       return row;
     });
 
