@@ -46,7 +46,7 @@ import { getOfferTasks, startOfferTaskFn, checkOfferTaskEligibility } from "@/li
 import { useOfferActions } from "@/lib/offers/useOfferActions";
 import { trackOfferClick } from "@/lib/offers.functions";
 import { getToroxClickUrl } from "@/lib/offers/torox.functions";
-import { appendAffSub4 } from "@/lib/offers/click-url";
+import { resolveOfferClickUrl } from "@/lib/offers/click-url";
 import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
 import { cn } from "@/lib/utils";
 
@@ -399,24 +399,21 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
         );
       } else if (task.click_url) {
         // Direct link opening for other auto_postback offers (Gemiad, etc.)
-        // Track the click
-        void trackClick({ data: { offerId: task.offer_id } }).catch(() => {});
         
-        // Append user tracking parameters to the click URL
-        const clickUrl = appendAffSub4(
-          task.click_url,
-          task.provider_slug,
-          session?.user.id,
-          task.external_offer_id,
-        );
-        
-        if (clickUrl) {
-          window.open(clickUrl, "_blank", "noopener,noreferrer");
+        // Build the per-user tracking link; no signed-in user or a leftover placeholder = do not open
+        const link = resolveOfferClickUrl({
+          click_url: task.click_url,
+          provider_slug: task.provider_slug,
+          external_offer_id: task.external_offer_id,
+          userId: session?.user.id,
+        });
+        if (link.ok) {
+          void trackClick({ data: { offerId: task.offer_id } }).catch(() => {});
+          window.open(link.url, "_blank", "noopener,noreferrer");
           toast.success("Offer opened in new tab");
         } else {
-          toast.error("Failed to generate tracking link");
+          toast.error(link.error);
         }
-        
         setStarting(false);
       } else {
         toast.error("No click URL available");
