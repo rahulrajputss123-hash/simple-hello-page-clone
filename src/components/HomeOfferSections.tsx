@@ -40,6 +40,7 @@ export function HomeOfferSections() {
         id="home-games"
         title="Games"
         icon={Gamepad2}
+        iconSrc="/icons/icon-games.webp"
         filter="Games"
         offers={sections?.games}
         loading={loading}
@@ -60,6 +61,7 @@ function OfferCarousel({
   id,
   title,
   icon,
+  iconSrc,
   filter,
   offers,
   loading,
@@ -67,6 +69,7 @@ function OfferCarousel({
   id: string;
   title: string;
   icon: LucideIcon;
+  iconSrc?: string;
   filter: "Games" | "Apps";
   offers: FeedOffer[] | undefined;
   loading: boolean;
@@ -79,6 +82,7 @@ function OfferCarousel({
       <SectionHeading
         variant="ribbon"
         icon={icon}
+        {...(iconSrc ? { iconSrc } : {})}
         title={title}
         action={
           <Link
@@ -119,6 +123,7 @@ function OfferCarousel({
                   claim_status={offer.claim_status}
                   is_casino={offer.is_casino === true}
                   className={CARD_WIDTH}
+                  flat
                 />
               ))}
               <li className={CARD_WIDTH}>

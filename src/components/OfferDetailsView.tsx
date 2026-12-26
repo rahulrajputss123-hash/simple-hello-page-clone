@@ -20,7 +20,9 @@ import { offerDisplayBadge } from "@/lib/offers/display-badge";
 import { requestProofUploadUrl, trackOfferClick } from "@/lib/offers.functions";
 import { useViewedOffer } from "@/lib/viewed-offer";
 import { useOfferActions, type OfferActionData } from "@/lib/offers/useOfferActions";
+import { resolveOfferClickUrl } from "@/lib/offers/click-url";
 import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
+import { useAuth } from "@/lib/auth";
 import { providerLogoUrl } from "@/lib/offers/provider-logos";
 
 /**
@@ -189,6 +191,7 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
   const requestUpload = useServerFn(requestProofUploadUrl);
   const trackClick = useServerFn(trackOfferClick);
   const navigate = useNavigate();
+  const { session } = useAuth();
   const { setViewedOffer, requestAssistantOpen } = useViewedOffer();
 
   const { startClaim, submitProof, claimOffer, isSubmitting } = useOfferActions();
@@ -272,9 +275,20 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
           external_offer_id: offer.external_offer_id,
         });
       } else if (offer.click_url) {
-        // Direct link opening for other auto_postback offers
+        // Direct link opening for other auto_postback offers (GemiAd, Revtoo, ...): build the
+        // per-user tracking link first. No signed-in user or a leftover placeholder = do not open.
+        const link = resolveOfferClickUrl({
+          click_url: offer.click_url,
+          provider_slug: offer.provider_slug,
+          external_offer_id: offer.external_offer_id,
+          userId: session?.user.id,
+        });
+        if (!link.ok) {
+          toast.error(link.error);
+          return;
+        }
         void trackClick({ data: { offerId: offer.id } }).catch(() => {});
-        window.open(offer.click_url, "_blank", "noopener,noreferrer");
+        window.open(link.url, "_blank", "noopener,noreferrer");
       }
       return;
     }
@@ -316,9 +330,18 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
   };
 
   const handleOpenOffer = () => {
-    if (offer?.click_url) {
-      window.open(offer.click_url, "_blank", "noopener,noreferrer");
+    if (!offer?.click_url) return;
+    const link = resolveOfferClickUrl({
+      click_url: offer.click_url,
+      provider_slug: offer.provider_slug,
+      external_offer_id: offer.external_offer_id,
+      userId: session?.user.id,
+    });
+    if (!link.ok) {
+      toast.error(link.error);
+      return;
     }
+    window.open(link.url, "_blank", "noopener,noreferrer");
   };
 
   // Button state

@@ -131,3 +131,85 @@ export function appendAffSub4(
     return `${url}${sep}aff_sub4=${encodeURIComponent(userId)}`;
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Opening an offer link: ONE place that builds the final URL and refuses to open a broken one.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Providers whose click URL must end up carrying the user id (placeholder replaced or sub-id
+ * appended). If the final URL does not contain it, the conversion could not be credited, so the
+ * link is not opened.
+ */
+const USER_TRACKED_PROVIDERS = new Set([
+  "gemiad",
+  "adswedmedia",
+  "revtoo",
+  "adbluemedia",
+  "ogads",
+  "affike",
+  "cpalead",
+  "playtime",
+]);
+
+/** Placeholders that must never reach a provider: they mean "the user id was not substituted". */
+const UNRESOLVED_PLACEHOLDER = new RegExp(
+  [
+    "\\[USER_ID\\]", // GemiAd
+    "USER_ID_HERE", // AdswedMedia
+    REVTOO_USER_ID_PLACEHOLDER, // Revtoo
+    "\\{clickId\\}", // Playtime
+    "%7BclickId%7D",
+    "\\{user_?id\\}",
+  ].join("|"),
+  "i",
+);
+
+export function hasUnresolvedPlaceholder(url: string): boolean {
+  return UNRESOLVED_PLACEHOLDER.test(url);
+}
+
+export type OfferLinkResult =
+  | { ok: true; url: string }
+  | { ok: false; reason: "no_user" | "no_url" | "build_failed" | "unresolved_placeholder" | "user_not_in_url" | "invalid_url"; error: string };
+
+const LINK_ERROR = "Could not build your tracking link. Please refresh the page and try again.";
+
+/**
+ * Final link for opening an offer, built with appendAffSub4 (same rules as the claim flow).
+ * Returns an error (and no URL) when there is no signed-in user, the URL is missing/invalid,
+ * a placeholder is still in the URL, or the user id did not make it into a tracked provider's link.
+ * Torox sentinel URLs are NOT handled here (they need the Torox server call) and return `build_failed`.
+ */
+export function resolveOfferClickUrl(input: {
+  click_url?: string | null;
+  provider_slug?: string | null;
+  external_offer_id?: string | null;
+  userId?: string | null;
+}): OfferLinkResult {
+  const userId = input.userId?.trim();
+  if (!userId) return { ok: false, reason: "no_user", error: "Please sign in again to open this offer." };
+
+  const provider = input.provider_slug ?? null;
+  const rawUrl = input.click_url?.trim() ?? "";
+  // Affike builds its link from the external id, every other provider needs the stored URL.
+  if (!rawUrl && provider !== "affike") return { ok: false, reason: "no_url", error: "This offer has no link yet." };
+
+  const built = appendAffSub4(rawUrl || null, provider, userId, input.external_offer_id);
+  if (!built) return { ok: false, reason: "build_failed", error: LINK_ERROR };
+  if (hasUnresolvedPlaceholder(built)) return { ok: false, reason: "unresolved_placeholder", error: LINK_ERROR };
+
+  let parsed: URL;
+  try {
+    parsed = new URL(built);
+  } catch {
+    return { ok: false, reason: "invalid_url", error: LINK_ERROR };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, reason: "invalid_url", error: LINK_ERROR };
+  }
+  if (provider && USER_TRACKED_PROVIDERS.has(provider) && !built.includes(userId) && !built.includes(encodeURIComponent(userId))) {
+    return { ok: false, reason: "user_not_in_url", error: LINK_ERROR };
+  }
+  return { ok: true, url: built };
+}

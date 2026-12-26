@@ -12,7 +12,11 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
 import { formatMoney } from "@/lib/coinquest";
 import { formatCountryLabel } from "@/lib/format-countries";
-import { getOfferTasks, startOfferTaskFn, checkOfferTaskEligibility } from "@/lib/offer-tasks.functions.user";
+import { getOfferTasks, checkOfferTaskEligibility } from "@/lib/offer-tasks.functions.user";
+import { trackOfferClick } from "@/lib/offers.functions";
+import { resolveOfferClickUrl } from "@/lib/offers/click-url";
+import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
+import { useOfferActions } from "@/lib/offers/useOfferActions";
 
 export const Route = createFileRoute("/_authenticated/task-detail/offer/$id")({
   head: () => ({ meta: [{ title: "Offer Task — CashGPT" }] }),
@@ -47,7 +51,8 @@ function OfferTaskDetailPage() {
   const { session } = useAuth();
   const navigate = useNavigate();
   const fetchTasks = useServerFn(getOfferTasks);
-  const startTask = useServerFn(startOfferTaskFn);
+  const trackClick = useServerFn(trackOfferClick);
+  const { claimOffer } = useOfferActions();
   const checkEligibility = useServerFn(checkOfferTaskEligibility);
   const [starting, setStarting] = useState(false);
 
@@ -72,13 +77,37 @@ function OfferTaskDetailPage() {
         return;
       }
 
-      // Start task
-      const result = await startTask({ data: { taskId: id } });
-      if (result.url) {
-        window.open(result.url, "_blank", "noopener,noreferrer");
+      // Same flow as the Tasks list: Torox links come from the server, every other provider gets the
+      // per-user tracking link built here. No valid link (no user / leftover placeholder) = nothing opens.
+      if (task.provider_slug === "torox" && task.click_url?.startsWith(TOROX_CLICK_URL_SENTINEL)) {
+        claimOffer.mutate(
+          {
+            offerId: task.offer_id,
+            proofUrl: null,
+            hasClickUrl: true,
+            clickUrl: task.click_url,
+            provider_slug: task.provider_slug,
+            external_offer_id: task.external_offer_id,
+          },
+          {
+            onSuccess: () => toast.success("Offer opened! Complete it to earn your reward."),
+            onSettled: () => setStarting(false),
+          },
+        );
+        return;
+      }
+      const link = resolveOfferClickUrl({
+        click_url: task.click_url,
+        provider_slug: task.provider_slug,
+        external_offer_id: task.external_offer_id,
+        userId: session?.user.id,
+      });
+      if (link.ok) {
+        void trackClick({ data: { offerId: task.offer_id } }).catch(() => {});
+        window.open(link.url, "_blank", "noopener,noreferrer");
         toast.success("Offer opened! Complete it to earn your reward.");
       } else {
-        toast.error("Could not start offer");
+        toast.error(link.error);
       }
     } catch (error) {
       console.error("Failed to start offer:", error);
