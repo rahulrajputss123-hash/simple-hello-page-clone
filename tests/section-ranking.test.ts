@@ -189,6 +189,14 @@ describe("arrangement: casino interleaving", () => {
     expect(out.filter((o) => o.casino)).toHaveLength(1);
     expect(out[2]!.casino).toBe(true);
   });
+  it("more casino offers than slots: the extra ones are left out, casino is never adjacent", () => {
+    const out = arrangeSection([...regulars(9), ...casinos(20)], { seed: SEED });
+    const pos = out.map((o, i) => (o.casino ? i + 1 : 0)).filter(Boolean);
+    for (let i = 1; i < pos.length; i++) expect(pos[i]! - pos[i - 1]!).toBeGreaterThan(1);
+    expect(out.filter((o) => !o.casino)).toHaveLength(9); // every regular offer is still there
+    expect(out.length).toBeLessThan(29); // some casino offers were left out
+    expect(out[out.length - 1]!.casino).toBe(false);
+  });
   it("no casino offers at all (e.g. blocked country): plain ranked list", () => {
     const out = arrangeSection(regulars(15), { seed: SEED });
     expect(out.some((o) => o.casino)).toBe(false);

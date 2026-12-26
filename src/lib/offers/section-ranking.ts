@@ -274,6 +274,9 @@ export function isCasinoSlot(position: number): boolean {
  *  5. 2 exploration slots (positions 5 and 9): offers with < 15 clicks whose score is above the
  *     median, picked with a daily-seeded shuffle
  *  6. everything else by score; never more than 2 consecutive offers from one provider
+ *     (relaxed only when a single provider is all that is left)
+ *
+ * Casino offers that do not fit their slots are left out of the list (never two adjacent).
  */
 export function arrangeSection<T>(
   entries: readonly SectionEntry<T>[],
@@ -337,7 +340,8 @@ export function arrangeSection<T>(
       if (next) removeFrom(explorePool, next);
     }
     if (!next) next = take(regular, false); // only same-provider offers left: relax the run rule
-    if (!next) next = take(casino, false); // regular list exhausted: remaining casino offers last
+    // Regular offers are exhausted: leftover casino offers are NOT appended. Casino is limited to its
+    // slots (never two adjacent), so a catalogue with more casino offers than slots simply shows fewer.
     if (!next) break;
     out.push(next);
   }
