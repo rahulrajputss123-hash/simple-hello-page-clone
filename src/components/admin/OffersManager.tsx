@@ -190,6 +190,7 @@ export function OffersManager() {
       payoutMode?: "manual" | "manual_proof" | "auto_postback";
       postbackSecretRef?: string | null;
       pushToBottom?: boolean | null;
+      isCasino?: boolean | null;
     }) => setControls({ data: input }),
     onSuccess: () => {
       toast.success("Offer updated.");
@@ -521,6 +522,26 @@ export function OffersManager() {
                       }
                     />
                     Push to Bottom
+                  </label>
+                  <label className="flex items-center gap-2 text-xs">
+                    <Switch
+                      checked={Boolean((offer as { is_casino?: boolean }).is_casino)}
+                      onCheckedChange={(value) =>
+                        controlsAction.mutate({ id: offer.id, isCasino: value })
+                      }
+                      data-testid={`offer-is-casino-${offer.id}`}
+                    />
+                    Is casino
+                    {(offer as { casino_manual?: boolean }).casino_manual && (
+                      <button
+                        type="button"
+                        className="text-[10px] text-muted-foreground underline"
+                        title="Locked by admin. Click to return to automatic detection."
+                        onClick={() => controlsAction.mutate({ id: offer.id, isCasino: null })}
+                      >
+                        auto
+                      </button>
+                    )}
                   </label>
                   <Input
                     className="h-8 w-20"

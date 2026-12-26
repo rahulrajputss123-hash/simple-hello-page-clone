@@ -25,6 +25,10 @@ interface OfferCardProps {
   onPrefetch?: () => void;
   isEager?: boolean; // First 6 cards
   isPriority?: boolean; // First 3 cards
+  /** Casino / betting offer: shows an "18+" chip. */
+  is_casino?: boolean;
+  /** Extra classes for the <li> (e.g. fixed width inside a carousel). */
+  className?: string;
 }
 
 /**
@@ -46,6 +50,8 @@ export const OfferCard = memo(function OfferCard({
   onPrefetch,
   isEager = false,
   isPriority = false,
+  is_casino = false,
+  className = "",
 }: OfferCardProps) {
   const [broken, setBroken] = useState(false);
   const handleImageError = useCallback(() => setBroken(true), []);
@@ -75,7 +81,7 @@ export const OfferCard = memo(function OfferCard({
 
   return (
     <li
-      className="surface-card group relative flex cursor-pointer flex-col overflow-hidden !p-0 shadow-soft outline-none transition-[transform,box-shadow] duration-200 focus-visible:ring-2 focus-visible:ring-primary/50 active:scale-[0.98]"
+      className={`surface-card group relative flex cursor-pointer flex-col overflow-hidden !p-0 shadow-soft outline-none transition-[transform,box-shadow] duration-200 focus-visible:ring-2 focus-visible:ring-primary/50 active:scale-[0.98] ${className}`}
       style={{ contentVisibility: "auto", containIntrinsicSize: "0 250px" }}
       data-testid={`featured-offer-${id}`}
     >
@@ -131,6 +137,15 @@ export const OfferCard = memo(function OfferCard({
               className={`absolute right-1.5 top-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold ${statusColor}`}
             >
               {statusText}
+            </span>
+          )}
+          {is_casino && (
+            <span
+              className="absolute bottom-1.5 left-1.5 rounded-full bg-black/75 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+              data-testid={`featured-offer-18plus-${id}`}
+              title="18+ only"
+            >
+              18+
             </span>
           )}
           <span

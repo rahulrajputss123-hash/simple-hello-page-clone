@@ -1,6 +1,8 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { waitUntil } from "@vercel/functions";
 
+import { classifyCasino, isMultiStepPayload } from "./casino-classifier";
+import { computeSectionScores, parseRankStatsPayload, type ScoreInput } from "./section-ranking";
 import { getAdapter } from "./registry.server";
 import {
   convertImageBatch,
@@ -28,6 +30,7 @@ import {
   feedShuffleSeed,
   networkBucket,
   personalizeFeed,
+  personalizeSections,
   type SnapshotOffer,
   type UserClaimRow,
 } from "./feed-personalize.server";
@@ -122,6 +125,8 @@ export type FeaturedOffer = {
    * (nothing was capped), so the detail screen can render from the feed without getOfferById.
    */
   has_detail?: boolean;
+  /** Casino/betting offer (18+ chip). Only present when true. */
+  is_casino?: boolean;
 };
 
 function imageUrlFromIcon(icon: string | null | undefined): string | null {
@@ -166,6 +171,47 @@ async function offersHasImageUrl(): Promise<boolean> {
   return _offersHasImageUrl;
 }
 const imageCol = (has: boolean) => (has ? ", image_url" : "");
+
+// Same idea for the Games/Apps section columns (is_multi_step, is_casino): until the migration is
+// applied on an environment the snapshot build keeps working, it just has no sections.
+let _offersHasSectionColumns: boolean | null = null;
+async function offersHasSectionColumns(): Promise<boolean> {
+  if (_offersHasSectionColumns !== null) return _offersHasSectionColumns;
+  const { error } = await supabaseAdmin.from("offers").select("is_multi_step, is_casino").limit(1);
+  _offersHasSectionColumns = !error;
+  return _offersHasSectionColumns;
+}
+const sectionCols = (has: boolean, withPriority: boolean) =>
+  has ? ", is_multi_step, is_casino" + (withPriority ? ", admin_priority" : "") : "";
+
+const DEFAULT_CASINO_BLOCKED_COUNTRIES = ["IN"];
+
+/** app_settings.casino_blocked_countries (JSON array of ISO codes). One read per snapshot rebuild. */
+async function loadCasinoBlockedCountries(): Promise<string[]> {
+  const { data, error } = await supabaseAdmin
+    .from("app_settings")
+    .select("value")
+    .eq("key", "casino_blocked_countries")
+    .maybeSingle();
+  if (error) {
+    console.error("[feed-cache] casino_blocked_countries read failed:", error.message);
+    return DEFAULT_CASINO_BLOCKED_COUNTRIES;
+  }
+  const value = (data as { value?: unknown } | null)?.value;
+  if (!Array.isArray(value)) return DEFAULT_CASINO_BLOCKED_COUNTRIES;
+  return value.map((c) => String(c).trim().toUpperCase()).filter(Boolean);
+}
+
+/** offer_rank_stats for this country + global in ONE rpc call. Failure = cold start (no stats). */
+async function loadRankStats(country: string): Promise<unknown> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabaseAdmin as any).rpc("get_offer_rank_stats", { p_country: country });
+  if (error) {
+    console.error("[feed-cache] get_offer_rank_stats failed:", error.message);
+    return [];
+  }
+  return data;
+}
 function pickImageUrl(o: { image_url?: string | null; icon?: string | null }): string | null {
   return imageUrlFromIcon(o.image_url) ?? imageUrlFromIcon(o.icon);
 }
@@ -230,6 +276,9 @@ function offerRowFromNormalized(provider: OfferProvider, offer: NormalizedOffer,
     is_active: true,
     last_seen_at: seenAt,
     raw_payload: (offer.raw ?? null) as never,
+    // Section flags (is_casino is stripped for admin-locked rows in refreshProviderCountry).
+    is_multi_step: isMultiStepPayload(offer.raw),
+    is_casino: classifyCasino(offer.title, offer.description),
   };
 }
 
@@ -432,10 +481,14 @@ async function refreshProviderCountry(
       hasImageUrl,
     );
     const storedImages = new Map<string, string>();
-    const manualFlags = new Map<string, { categoryManual: boolean; tagsManual: boolean }>();
+    const manualFlags = new Map<string, { categoryManual: boolean; tagsManual: boolean; casinoManual: boolean }>();
     for (const [externalId, row] of existing) {
       if (row.imageUrl) storedImages.set(externalId, row.imageUrl);
-      manualFlags.set(externalId, { categoryManual: row.categoryManual, tagsManual: row.tagsManual });
+      manualFlags.set(externalId, {
+        categoryManual: row.categoryManual,
+        tagsManual: row.tagsManual,
+        casinoManual: row.casinoManual,
+      });
     }
     /**
      * Some providers send artwork inline as a base64 data URI. Those are uploaded
@@ -469,6 +522,7 @@ async function refreshProviderCountry(
       const flags = manualFlags.get(o.externalOfferId);
       if (flags?.categoryManual) delete row["category"];
       if (flags?.tagsManual) delete row["tags"];
+      if (flags?.casinoManual) delete row["is_casino"];
       return row;
     });
     // Same upsert as before (same columns, onConflict provider_id,external_offer_id), in chunks
@@ -604,7 +658,7 @@ const OFFERS_UPSERT_CHUNK = 500;
 /** External ids per existing-offers lookup query (kept well under URL limits). */
 const EXISTING_LOOKUP_CHUNK = 250;
 
-type ExistingOfferRow = { imageUrl: string | null; categoryManual: boolean; tagsManual: boolean };
+type ExistingOfferRow = { imageUrl: string | null; categoryManual: boolean; tagsManual: boolean; casinoManual: boolean };
 
 /**
  * Existing offers of this provider for exactly `externalIds` (image_url + manual flags), keyed by
@@ -621,7 +675,7 @@ async function loadExistingOffers(
   for (const part of chunk(unique, EXISTING_LOOKUP_CHUNK)) {
     const { data, error } = await supabaseAdmin
       .from("offers")
-      .select("external_offer_id, category_manual, tags_manual" + (hasImageUrl ? ", image_url" : ""))
+      .select("external_offer_id, category_manual, tags_manual, casino_manual" + (hasImageUrl ? ", image_url" : ""))
       .eq("provider_id", providerId)
       .in("external_offer_id", part);
     if (error) throw error;
@@ -633,6 +687,7 @@ async function loadExistingOffers(
         imageUrl: typeof url === "string" && url.trim().length > 0 ? url.trim() : null,
         categoryManual: Boolean(raw["category_manual"]),
         tagsManual: Boolean(raw["tags_manual"]),
+        casinoManual: Boolean(raw["casino_manual"]),
       });
     }
   }
@@ -972,7 +1027,11 @@ export async function buildFeaturedSnapshotOffers(
   ip?: string | null,
   backgroundRefresh = true,
 ): Promise<SnapshotOffer[]> {
-  const [providers, hasImageUrl] = await Promise.all([enabledProviders(), offersHasImageUrl()]);
+  const [providers, hasImageUrl, hasSectionCols] = await Promise.all([
+    enabledProviders(),
+    offersHasImageUrl(),
+    offersHasSectionColumns(),
+  ]);
 
   const weightByProviderId = new Map(
     providers.map((p) => [p.id, readNetworkFeedConfig(p.slug, p.sync_config).weight]),
@@ -1018,7 +1077,8 @@ export async function buildFeaturedSnapshotOffers(
           .from("offers")
           .select(
             "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, revenue_share, raw_payload, offer_providers!inner(name, default_revenue_share), offer_tasks!left(is_active)" +
-              imageCol(hasImageUrl),
+              imageCol(hasImageUrl) +
+              sectionCols(hasSectionCols, true),
           )
           .in("id", ids)
           .eq("is_active", true),
@@ -1034,7 +1094,8 @@ export async function buildFeaturedSnapshotOffers(
       .from("offers")
       .select(
         "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, countries, admin_priority, sort_order, is_active, is_featured, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, devices, revenue_share, raw_payload, offer_providers(name, slug, default_revenue_share), offer_tasks!left(is_active)" +
-          imageCol(hasImageUrl),
+          imageCol(hasImageUrl) +
+          sectionCols(hasSectionCols, false),
       )
       .eq("source", "manual")
       .eq("is_featured", true)
@@ -1189,6 +1250,35 @@ export async function buildFeaturedSnapshotOffers(
     });
     Object.assign(item, detail);
   }
+
+  // Games / Apps sections: scores for this country, computed ONCE per rebuild from offer_rank_stats
+  // (one rpc call) and stored as `_r` on each eligible offer. Ordering, hidden/platform filtering and
+  // the casino / exploration / provider-run rules run per request in personalizeSections().
+  if (hasSectionCols) {
+    const [statsPayload, blockedCountries] = await Promise.all([loadRankStats(country), loadCasinoBlockedCountries()]);
+    const casinoBlocked = blockedCountries.includes(country.toUpperCase());
+    const scoreInputs: ScoreInput[] = combined.map((item) => {
+      const row = detailInputs.get(item.id);
+      return {
+        id: item.id,
+        provider_slug: item.provider_slug,
+        provider_id: item.provider_id,
+        source: item.source,
+        category: item.category,
+        is_multi_step: row?.is_multi_step === true,
+        is_casino: row?.is_casino === true,
+        admin_priority: Number(row?.admin_priority ?? 0),
+        reward_amount: item.reward_amount,
+      };
+    });
+    const ranks = computeSectionScores(scoreInputs, parseRankStatsPayload(statsPayload), country.toUpperCase(), casinoBlocked);
+    for (const item of combined) {
+      if (detailInputs.get(item.id)?.is_casino === true) item.is_casino = true;
+      const rank = ranks.get(item.id);
+      // Offers that belong to no section (and casino offers in a blocked country) carry no `_r`.
+      if (rank && (rank.g !== undefined || rank.a !== undefined)) item._r = rank;
+    }
+  }
   return combined;
 }
 
@@ -1201,6 +1291,9 @@ type SnapshotDetailRow = {
   requirements?: string | null;
   not_allowed?: string | null;
   offer_providers?: { slug?: string | null; default_revenue_share?: number | string | null } | null;
+  is_multi_step?: boolean | null;
+  is_casino?: boolean | null;
+  admin_priority?: number | null;
 };
 
 /** Offer ids (subset of `ids`) visible in `country`, via visible_offer_ids_for_country (chunked). */
@@ -1382,6 +1475,8 @@ async function applyAutoTags(offers: (FeaturedOffer & { _tagsManual?: boolean; _
 export type FeaturedFeedResult = {
   country: string;
   offers: FeaturedOffer[];
+  /** scope "home" only: the Games / Apps carousels, built from the same snapshot and claims query. */
+  sections?: { games: FeaturedOffer[]; apps: FeaturedOffer[] };
 };
 
 /**
@@ -1443,7 +1538,7 @@ async function enrichOffersWithClaimStatus(
 
 export async function getFeaturedFeedImpl(
   requestedCountry: string | null,
-  scope: "home" | "all",
+  scope: "home" | "all" | "games" | "apps",
   ip?: string | null,
   userId?: string | null,
   userPlatform?: "android" | "ios" | "web" | null,
@@ -1478,17 +1573,28 @@ export async function getFeaturedFeedImpl(
 
   // 2) Per-user pass: shuffle, hidden offers, home slice, platform, claim status, Revtoo, tags.
   const { REVTOO_USER_ID_PLACEHOLDER } = await import("./constants");
-  const offers = personalizeFeed(base, {
+  const personalizeOpts = {
     seed: feedShuffleSeed(userId, ip),
-    scope,
+    scope: scope === "home" ? ("home" as const) : ("all" as const),
     featuredSlots: settings.featuredSlots,
     platform: userPlatform ?? null,
     userId: userId ?? null,
     claims,
     revtooPlaceholder: REVTOO_USER_ID_PLACEHOLDER,
     showNetworkOfferTags: process.env.SHOW_NETWORK_OFFER_TAGS === "true",
-  });
+  };
 
+  // View all (Games / Apps): the complete ranked list of one section, no de-duplication.
+  if (scope === "games" || scope === "apps") {
+    const sections = personalizeSections(base, { ...personalizeOpts, country }, scope);
+    return { country, offers: scope === "games" ? sections.games : sections.apps };
+  }
+
+  const offers = personalizeFeed(base, personalizeOpts);
+  if (scope === "home") {
+    // Home carousels ride on the same response: no second request, no second claims query.
+    return { country, offers, sections: personalizeSections(base, { ...personalizeOpts, country }, "home") };
+  }
   return { country, offers };
 }
 

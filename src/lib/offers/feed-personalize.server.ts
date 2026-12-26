@@ -10,9 +10,21 @@
  * the snapshot objects.
  */
 import type { FeaturedOffer } from "./feed-cache.server";
+import {
+  arrangeSection,
+  explorationSeed,
+  HOME_SECTION_LIMIT,
+  type OfferRank,
+  type SectionEntry,
+  type SectionKey,
+} from "./section-ranking";
 
 export type SnapshotBucket = "m" | "r" | "b" | "n";
-export type SnapshotOffer = FeaturedOffer & { _k: SnapshotBucket };
+/**
+ * `_r` (only present when the offer is eligible for the Games and/or Apps section) holds the
+ * section scores computed when the snapshot was built. It never reaches the client.
+ */
+export type SnapshotOffer = FeaturedOffer & { _k: SnapshotBucket; _r?: OfferRank };
 
 /** Row shape of `offer_claims` + embedded `offers(deal_group_id)`, ordered newest first. */
 export type UserClaimRow = {
@@ -154,6 +166,24 @@ export type PersonalizeOptions = {
   showNetworkOfferTags: boolean;
 };
 
+/** Snapshot item -> what the client gets (internal `_k` / `_r` dropped, user-specific fields filled). */
+function toPublicOffer(item: SnapshotOffer, opts: PersonalizeOptions, idx: ClaimIndex | null): FeaturedOffer {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { _k, _r, ...rest } = item;
+  const offer: FeaturedOffer = { ...rest };
+  const userId = opts.userId || null;
+  if (userId && idx) {
+    const claim = idx.best.get(offer.id);
+    offer.claim_status = (claim?.status ?? null) as NonNullable<FeaturedOffer["claim_status"]> | null;
+    offer.claim_reject_reason = claim?.reject_reason ?? null;
+    if (offer.click_url && offer.click_url.includes(opts.revtooPlaceholder)) {
+      offer.click_url = offer.click_url.split(opts.revtooPlaceholder).join(userId);
+    }
+  }
+  if (!opts.showNetworkOfferTags && offer.source === "network") offer.tags = [];
+  return offer;
+}
+
 /**
  * Build one user's feed from a snapshot. Order of rules is the same as before:
  * shuffle/order -> hidden offers -> home slice -> platform -> claim status -> Revtoo -> tag hiding.
@@ -174,19 +204,64 @@ export function personalizeFeed(snapshot: readonly SnapshotOffer[], opts: Person
     kept++;
     if (!supportsPlatform(item.devices, opts.platform)) continue;
 
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { _k, ...rest } = item;
-    const offer: FeaturedOffer = { ...rest };
-    if (userId) {
-      const claim = idx!.best.get(offer.id);
-      offer.claim_status = (claim?.status ?? null) as NonNullable<FeaturedOffer["claim_status"]> | null;
-      offer.claim_reject_reason = claim?.reject_reason ?? null;
-      if (offer.click_url && offer.click_url.includes(opts.revtooPlaceholder)) {
-        offer.click_url = offer.click_url.split(opts.revtooPlaceholder).join(userId);
-      }
-    }
-    if (!opts.showNetworkOfferTags && offer.source === "network") offer.tags = [];
-    out.push(offer);
+    out.push(toPublicOffer(item, opts, idx));
   }
   return out;
+}
+
+export type SectionsResult = { games: FeaturedOffer[]; apps: FeaturedOffer[] };
+
+/**
+ * Games / Apps lists for one user, from the SAME snapshot (no DB access).
+ *  - hidden offers (approved claims, claimed deal groups) and the platform filter are applied first,
+ *    like the normal feed;
+ *  - each section is then ordered by arrangeSection() (pinned, casino slots, exploration, provider runs);
+ *  - mode "home": Games is cut to `limit`, then Apps is built WITHOUT the offers Games shows;
+ *  - mode "games" / "apps": that one section, complete, no de-duplication ("View all").
+ */
+export function personalizeSections(
+  snapshot: readonly SnapshotOffer[],
+  opts: PersonalizeOptions & { country: string; now?: Date },
+  mode: "home" | SectionKey,
+  limit: number = HOME_SECTION_LIMIT,
+): SectionsResult {
+  const userId = opts.userId || null;
+  const idx = userId ? buildClaimIndex(opts.claims) : null;
+  const applyHidden = !!idx && (idx.approved.size > 0 || idx.claimedIdsByGroup.size > 0);
+  const now = opts.now ?? new Date();
+
+  const entriesFor = (section: SectionKey): SectionEntry<SnapshotOffer>[] => {
+    const entries: SectionEntry<SnapshotOffer>[] = [];
+    for (const item of snapshot) {
+      const rank = item._r;
+      const score = section === "games" ? rank?.g : rank?.a;
+      if (!rank || score === undefined) continue;
+      if (applyHidden && isHidden(item, idx!)) continue;
+      if (!supportsPlatform(item.devices, opts.platform)) continue;
+      entries.push({
+        item, // converted to the public shape only for the offers that are returned
+        id: item.id,
+        title: item.title,
+        provider: item.provider_slug ?? item.provider_id ?? item.source,
+        score,
+        clicks: rank.k,
+        casino: item.is_casino === true,
+        priority: rank.p,
+      });
+    }
+    return entries;
+  };
+
+  const gamesSeed = explorationSeed(opts.country, "games", now);
+  const appsSeed = explorationSeed(opts.country, "apps", now);
+
+  const publish = (items: SnapshotOffer[]) => items.map((o) => toPublicOffer(o, opts, idx));
+
+  if (mode === "games") return { games: publish(arrangeSection(entriesFor("games"), { seed: gamesSeed })), apps: [] };
+  if (mode === "apps") return { games: [], apps: publish(arrangeSection(entriesFor("apps"), { seed: appsSeed })) };
+
+  const games = arrangeSection(entriesFor("games"), { seed: gamesSeed }).slice(0, limit);
+  const shown = new Set(games.map((o) => o.id));
+  const apps = arrangeSection(entriesFor("apps"), { seed: appsSeed, excludeIds: shown }).slice(0, limit);
+  return { games: publish(games), apps: publish(apps) };
 }

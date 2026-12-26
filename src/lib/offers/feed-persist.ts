@@ -6,7 +6,7 @@
  */
 import { safeStorage } from "@/lib/safe-storage";
 
-export type FeedScope = "home" | "all";
+export type FeedScope = "home" | "all" | "games" | "apps";
 
 export type PersistedFeed<T> = {
   savedAt: number;
@@ -17,7 +17,7 @@ export type PersistedFeed<T> = {
 };
 
 const KEY_PREFIX = "cashgpt:feed:v1:";
-const SCOPES: FeedScope[] = ["home", "all"];
+const SCOPES: FeedScope[] = ["home", "all", "games", "apps"];
 export const FEED_PERSIST_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** ~1.5 MB of JSON text (UTF-16 length is a close enough proxy). */
 export const FEED_PERSIST_MAX_CHARS = 1_500_000;

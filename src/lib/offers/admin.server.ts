@@ -147,7 +147,7 @@ export async function listAdminOffersImpl(input: {
   let q = supabaseAdmin
     .from("offers")
     .select(
-      "id, title, description, requirements, not_allowed, icon, source, provider_id, external_offer_id, reward_amount, network_payout, revenue_share, click_url, countries, devices, expires_at, last_seen_at, is_active, is_featured, sort_order, admin_priority, created_at, updated_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, postback_secret_ref, postback_ip_allowlist, category, category_manual, tags, tags_manual, offer_providers:provider_id(name, slug)",
+      "id, title, description, requirements, not_allowed, icon, source, provider_id, external_offer_id, reward_amount, network_payout, revenue_share, click_url, countries, devices, expires_at, last_seen_at, is_active, is_featured, sort_order, admin_priority, created_at, updated_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, postback_secret_ref, postback_ip_allowlist, category, category_manual, tags, tags_manual, is_casino, casino_manual, is_multi_step, offer_providers:provider_id(name, slug)",
     )
     .order("admin_priority", { ascending: false })
     .order("sort_order", { ascending: true })
@@ -327,6 +327,8 @@ export async function updateOfferControlsImpl(input: {
     | null
     | undefined;
   tags?: ("Hot" | "Trending" | "Easy" | "Popular")[] | undefined;
+  /** true/false = admin decision (locks it against sync); null = back to automatic classification. */
+  isCasino?: boolean | null | undefined;
 }) {
   const patch: {
     is_active?: boolean;
@@ -342,6 +344,8 @@ export async function updateOfferControlsImpl(input: {
     category_manual?: boolean;
     tags?: string[];
     tags_manual?: boolean;
+    is_casino?: boolean;
+    casino_manual?: boolean;
   } = {};
   if (input.isActive !== undefined) patch.is_active = input.isActive;
   if (input.isFeatured !== undefined) patch.is_featured = input.isFeatured;
@@ -364,6 +368,16 @@ export async function updateOfferControlsImpl(input: {
   if (input.tags !== undefined) {
     patch.tags = input.tags;
     patch.tags_manual = true;
+  }
+  // Casino flag: same pattern as category_manual. true/false locks the value against sync;
+  // null releases the lock (the next sync re-classifies by keywords).
+  if (input.isCasino !== undefined) {
+    if (input.isCasino === null) {
+      patch.casino_manual = false;
+    } else {
+      patch.is_casino = input.isCasino;
+      patch.casino_manual = true;
+    }
   }
   if (!Object.keys(patch).length) return { ok: true };
   const { error } = await supabaseAdmin.from("offers").update(patch).eq("id", input.id);
