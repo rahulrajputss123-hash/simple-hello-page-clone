@@ -29,6 +29,12 @@ interface OfferCardProps {
   is_casino?: boolean;
   /** Extra classes for the <li> (e.g. fixed width inside a carousel). */
   className?: string;
+  /**
+   * Carousel mode: no content-visibility / intrinsic height. In a flex row every card is stretched to
+   * the tallest one, and the 250px placeholder height of off-screen cards made all cards too tall on
+   * narrow screens (blank space between title and price).
+   */
+  flat?: boolean;
 }
 
 /**
@@ -52,6 +58,7 @@ export const OfferCard = memo(function OfferCard({
   isPriority = false,
   is_casino = false,
   className = "",
+  flat = false,
 }: OfferCardProps) {
   const [broken, setBroken] = useState(false);
   const handleImageError = useCallback(() => setBroken(true), []);
@@ -82,7 +89,7 @@ export const OfferCard = memo(function OfferCard({
   return (
     <li
       className={`surface-card group relative flex cursor-pointer flex-col overflow-hidden !p-0 shadow-soft outline-none transition-[transform,box-shadow] duration-200 focus-visible:ring-2 focus-visible:ring-primary/50 active:scale-[0.98] ${className}`}
-      style={{ contentVisibility: "auto", containIntrinsicSize: "0 250px" }}
+      style={flat ? undefined : { contentVisibility: "auto", containIntrinsicSize: "0 250px" }}
       data-testid={`featured-offer-${id}`}
     >
       <Link
