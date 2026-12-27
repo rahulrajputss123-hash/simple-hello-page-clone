@@ -49,6 +49,7 @@ export function HomeOfferSections() {
         id="home-apps"
         title="Apps"
         icon={Smartphone}
+        iconSrc="/icons/icon-apps.webp"
         filter="Apps"
         offers={sections?.apps}
         loading={loading}

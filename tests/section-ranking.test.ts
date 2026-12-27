@@ -71,6 +71,13 @@ describe("eligibility", () => {
     expect(sectionEligibility({ ...rev, is_multi_step: true })).toEqual({ games: false, apps: false });
     expect(sectionEligibility({ ...rev, is_casino: true })).toEqual({ games: true, apps: true });
   });
+  it("manual (admin-created) offers are never in Games or Apps, whatever their category or flags", () => {
+    for (const extra of [{ category: "Games" }, { category: "App Install" }, { category: null }, { is_multi_step: true }, { is_casino: true }]) {
+      expect(sectionEligibility({ ...base, ...extra, source: "manual", provider_slug: null })).toEqual({ games: false, apps: false });
+    }
+    // the same offer from a network is eligible
+    expect(sectionEligibility({ ...base, category: "Games", source: "network" })).toEqual({ games: true, apps: false });
+  });
   it("casino offers are removed from both sections in a blocked country", () => {
     expect(sectionEligibility({ ...base, is_casino: true }, true)).toEqual({ games: false, apps: false });
     expect(sectionEligibility({ ...base, is_casino: true, provider_slug: "revtoo" }, true)).toEqual({ games: false, apps: false });
@@ -101,6 +108,17 @@ describe("scores", () => {
     expect(r.get("v1")!.g).toBeUndefined(); // revtoo non-casino is not eligible
     expect(r.get("a1")!.a).toBeDefined();
     expect(r.get("a1")!.g).toBeUndefined();
+  });
+
+  it("manual offers get no section score at all", () => {
+    const withManual: ScoreInput[] = [
+      ...offers,
+      { id: "m1", source: "manual", provider_slug: null, category: "Games", is_multi_step: false, is_casino: false, admin_priority: 9, reward_amount: 5 },
+    ];
+    const r = computeSectionScores(withManual, new Map(), "US", false);
+    expect(r.get("m1")!.g).toBeUndefined();
+    expect(r.get("m1")!.a).toBeUndefined();
+    expect(r.get("g1")!.g).toBeDefined();
   });
 
   it("blocked country: casino offers get no section score at all", () => {

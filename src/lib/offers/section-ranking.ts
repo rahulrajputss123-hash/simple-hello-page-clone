@@ -42,6 +42,8 @@ export type SectionKey = "games" | "apps";
 // ---------------------------------------------------------------------------------------------
 
 export type EligibilityInput = {
+  /** "manual" = created by an admin in the panel. */
+  source?: string | null;
   provider_slug?: string | null;
   category: string | null;
   is_multi_step: boolean;
@@ -51,10 +53,13 @@ export type EligibilityInput = {
 /**
  * Games: category 'Games' OR multi-step OR casino.
  * Apps:  NOT games, NOT multi-step, category in (App Install, Trial) or NULL, OR casino.
+ * Manual (admin-created) offers are never eligible: they stay in Featured Offers only.
  * Restricted providers (revtoo) are eligible only when the offer is a casino offer.
  * `casinoBlocked` (user country is in casino_blocked_countries) removes casino offers from both.
  */
 export function sectionEligibility(o: EligibilityInput, casinoBlocked = false): Record<SectionKey, boolean> {
+  // Offers an admin created by hand belong in Featured Offers only, never in Games / Apps.
+  if (o.source === "manual") return { games: false, apps: false };
   if (o.is_casino && casinoBlocked) return { games: false, apps: false };
   if (!o.is_casino && o.provider_slug && HOME_SECTION_RESTRICTED_PROVIDERS.includes(o.provider_slug)) {
     return { games: false, apps: false };
