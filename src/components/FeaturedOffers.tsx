@@ -8,6 +8,7 @@ import { EmptyState, ErrorState } from "@/components/States";
 import { OfferCard } from "@/components/OfferCard";
 import { offerMatchesFilter, type OfferFilter } from "@/components/OfferFilterButton";
 import { getFeaturedFeed } from "@/lib/offers.functions";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth";
 import { readPersistedFeed, writePersistedFeed } from "@/lib/offers/feed-persist";
@@ -92,16 +93,18 @@ export function FeaturedOffers({
     visibleCountStore.set(scope, visibleCount);
   }, [scope, visibleCount]);
 
-  const sentinelRef = useRef<HTMLDivElement>(null);
+  // The sentinel is a STATE (callback ref), not a ref object: it only exists after the data has
+  // loaded, which is after mount. The old mount-only effect saw `null`, never attached the
+  // observer and the list stayed at the first 18 offers whenever the page opened without cached data.
+  const [sentinelEl, setSentinelEl] = useState<HTMLDivElement | null>(null);
 
   // No "all" prefetch on Home: it fired a second getFeaturedFeed on every app open. The Offers
   // page shows its persisted copy instantly (feed-persist) and refreshes it when opened.
 
-  // Progressive loading with IntersectionObserver
+  // Progressive loading with IntersectionObserver. Re-created after every batch so a sentinel that is
+  // still on screen (short list, tall screen) immediately loads the next batch.
   useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel) return;
-
+    if (!sentinelEl) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -110,10 +113,9 @@ export function FeaturedOffers({
       },
       { rootMargin: "600px" },
     );
-
-    observer.observe(sentinel);
+    observer.observe(sentinelEl);
     return () => observer.disconnect();
-  }, []);
+  }, [sentinelEl, visibleCount]);
 
   // Use deferred value for filtering to avoid blocking during filter changes
   const deferredFilter = useDeferredValue(filter);
@@ -185,7 +187,21 @@ export function FeaturedOffers({
 
       {/* Sentinel for progressive loading - only render if more offers available */}
       {visibleCount < offers.length && (
-        <div ref={sentinelRef} className="h-px" aria-hidden="true" />
+        <>
+          <div ref={setSentinelEl} className="h-px" aria-hidden="true" />
+          {/* Fallback that does not depend on scrolling / IntersectionObserver */}
+          <div className="mt-3 flex justify-center">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="featured-offers-load-more"
+              onClick={() => setVisibleCount((prev) => prev + LOAD_MORE)}
+            >
+              Load more ({offers.length - visibleCount} left)
+            </Button>
+          </div>
+        </>
       )}
     </>
   );
