@@ -11,11 +11,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { resizeAndConvertToWebP } from "@/lib/image-resize";
 import {
   deleteSdkProvider,
+  getOfferwallHomeCards,
   listAdminSdkProviders,
   requestOfferwallLogoUploadUrl,
+  saveOfferwallHomeCards,
   saveSdkProvider,
   updateSdkProviderControls,
 } from "@/lib/sdk-offerwall.functions";
+import { OFFERWALL_HOME_CARDS_CHOICES } from "@/lib/sdk-offerwall/home-cards";
 import type { SdkProviderInput } from "@/lib/sdk-offerwall/types";
 
 const PLATFORMS = ["android", "ios", "web"] as const;
@@ -161,6 +164,23 @@ export function SdkOfferwallManager() {
   };
   const onError = (error: Error) => toast.error(error.message);
 
+  // How many Offerwall cards Home / Offers show before "View All" (the rest are on /offerwall).
+  const fetchHomeCards = useServerFn(getOfferwallHomeCards);
+  const saveHomeCards = useServerFn(saveOfferwallHomeCards);
+  const homeCards = useQuery({
+    queryKey: ["offerwall-home-cards"],
+    queryFn: () => fetchHomeCards({}),
+  });
+  const homeCardsMutation = useMutation({
+    mutationFn: (cards: number) => saveHomeCards({ data: { cards } }),
+    onSuccess: ({ cards }) => {
+      toast.success(`Home / Offers now show ${cards} offerwall cards.`);
+      void queryClient.invalidateQueries({ queryKey: ["offerwall-home-cards"] });
+      void queryClient.invalidateQueries({ queryKey: ["sdk-offerwall-public"] });
+    },
+    onError,
+  });
+
   const saveMutation = useMutation({
     mutationFn: (input: SdkProviderInput) => save({ data: input }),
     onSuccess: () => {
@@ -207,6 +227,28 @@ export function SdkOfferwallManager() {
         is integrated yet — enabled providers show as configured slots in the app.
       </p>
 
+      <div className="surface-card grid gap-2 p-3" data-testid="offerwall-home-cards">
+        <p className="text-sm font-semibold">Offerwall cards on Home and Offers page</p>
+        <p className="text-xs text-muted-foreground">
+          This many enabled offerwalls show on Home and on the Offers page. The rest are only on the
+          "View All" page.
+          {providers.data ? ` Enabled now: ${providers.data.filter((p) => p.enabled).length}.` : ""}
+        </p>
+        <div className="flex gap-2">
+          {OFFERWALL_HOME_CARDS_CHOICES.map((n) => (
+            <Button
+              key={n}
+              size="sm"
+              variant={homeCards.data?.cards === n ? "jade" : "outline"}
+              disabled={homeCards.isLoading || homeCardsMutation.isPending}
+              data-testid={`offerwall-home-cards-${n}`}
+              onClick={() => homeCardsMutation.mutate(n)}
+            >
+              {n} cards
+            </Button>
+          ))}
+        </div>
+      </div>
       {form && (
         <div className="surface-card grid gap-3 p-3">
           <div className="grid grid-cols-2 gap-2">

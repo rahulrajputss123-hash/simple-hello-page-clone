@@ -69,11 +69,38 @@ const providerSchema = z.object({
 export const listSdkOfferwallProviders = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) =>
-    z.object({ limit: z.number().int().min(1).max(50).optional() }).parse(input ?? {}),
+    z
+      .object({
+        limit: z.number().int().min(1).max(50).optional(),
+        // "home" = the card count the admin chose for Home / Offers (the rest is on /offerwall)
+        placement: z.literal("home").optional(),
+      })
+      .parse(input ?? {}),
   )
   .handler(withServerTiming("listSdkOfferwallProviders", async ({ data, context }) => {
-    const { listPublicSdkProvidersImpl } = await import("./sdk-offerwall/admin.server");
-    return listPublicSdkProvidersImpl(data.limit, context.userId);
+    const { listPublicSdkProvidersImpl, getOfferwallHomeCardsImpl } = await import("./sdk-offerwall/admin.server");
+    const limit = data.placement === "home" ? await getOfferwallHomeCardsImpl() : data.limit;
+    return listPublicSdkProvidersImpl(limit, context.userId);
+  }));
+
+/** Admin: how many Offerwall cards Home / Offers show before "View All". */
+export const getOfferwallHomeCards = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(withServerTiming("getOfferwallHomeCards", async ({ context }) => {
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    const { getOfferwallHomeCardsImpl } = await import("./sdk-offerwall/admin.server");
+    return { cards: await getOfferwallHomeCardsImpl() };
+  }));
+
+export const saveOfferwallHomeCards = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ cards: z.number().int().min(1).max(24) }).parse(input))
+  .handler(withServerTiming("saveOfferwallHomeCards", async ({ data, context }) => {
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    const { setOfferwallHomeCardsImpl } = await import("./sdk-offerwall/admin.server");
+    return { cards: await setOfferwallHomeCardsImpl(data.cards) };
   }));
 
 export const listAdminSdkProviders = createServerFn({ method: "POST" })

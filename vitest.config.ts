@@ -47,6 +47,7 @@ export default defineConfig({
       'tests/playtime.test.ts',
       'tests/section-ranking.test.ts',
       'tests/offer-link.test.ts',
+      'tests/offerwall-home-cards.test.ts',
       'tests/home-sections-personalize.test.ts',
       'tests/withdrawal-balance-warning.test.ts',
     ],
