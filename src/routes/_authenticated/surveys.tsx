@@ -72,7 +72,7 @@ function SurveysPage() {
       <SectionHeading
         variant="ribbon"
         size="page"
-        iconSrc="/icons/icon-survey.png"
+        iconSrc="/icons/icon-survey.webp"
         icon={Star}
         title="All Surveys"
       />

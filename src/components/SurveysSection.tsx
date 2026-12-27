@@ -66,7 +66,7 @@ export function SurveysSection() {
     <section ref={ref} className="space-y-3">
       <SectionHeading
         variant="ribbon"
-        iconSrc="/icons/icon-survey.png"
+        iconSrc="/icons/icon-survey.webp"
         icon={Star}
         title="Featured Surveys"
         action={
