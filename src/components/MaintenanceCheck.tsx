@@ -4,9 +4,9 @@ import { useAuth } from "@/lib/auth";
 import { MaintenanceScreen } from "./MaintenanceScreen";
 
 /** Poll interval while the tab is visible. Also re-checked on focus / when the tab becomes visible. */
-const POLL_MS = 180_000;
+const POLL_MS = 300_000;
 /** Skip a focus/visibility re-check if the last one was this recent. */
-const MIN_GAP_MS = 15_000;
+const MIN_GAP_MS = 60_000;
 
 type MaintenanceData = { enabled: boolean; message: string };
 

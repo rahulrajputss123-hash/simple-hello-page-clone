@@ -135,6 +135,9 @@ export const updateSurveyAdminSettings = createServerFn({ method: "POST" })
         throw error;
       }
 
+      // Same-instance cache drop; other instances pick the change up within the 30 s TTL.
+      const { clearSurveySettingsCache } = await import("./survey-feed.server");
+      clearSurveySettingsCache();
       console.log("Survey settings updated successfully");
       return { success: true };
     }),

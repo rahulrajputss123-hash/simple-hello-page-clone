@@ -54,7 +54,7 @@ export function SectionBanner({ section }: { section: BannerSection }) {
   const dbQuery = useQuery({
     queryKey: ["banners", section],
     queryFn: () => fetchDb({ data: { section } }),
-    staleTime: 60_000,
+    staleTime: 5 * 60_000,
   });
 
   // Smart-banner on/off switches (admin-controlled). Not needed on Home, which
@@ -63,7 +63,7 @@ export function SectionBanner({ section }: { section: BannerSection }) {
     queryKey: ["smart-banner-settings"],
     enabled: Boolean(session) && section !== "home",
     queryFn: () => fetchSmartSettings({}),
-    staleTime: 60_000,
+    staleTime: 10 * 60_000,
   });
 
   // Live signals for the smart engine.
@@ -82,7 +82,7 @@ export function SectionBanner({ section }: { section: BannerSection }) {
         hasHighValue: rows.some((r) => Number(r.reward_amount) >= 1),
       };
     },
-    staleTime: 60_000,
+    staleTime: 10 * 60_000,
   });
 
   const tasksQ = useQuery({
@@ -114,7 +114,7 @@ export function SectionBanner({ section }: { section: BannerSection }) {
       const rows = data ?? [];
       return rows.filter((r) => r.status !== "disabled").length;
     },
-    staleTime: 60_000,
+    staleTime: 10 * 60_000,
   });
 
   const smart: SmartBanner[] = useMemo(

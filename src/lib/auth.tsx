@@ -84,6 +84,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         },
       })) as Profile;
     },
+    // Wallet balance lives here and credits arrive in the background, so focus refetch stays, but
+    // at most once per 2 minutes (default was 30 s).
+    staleTime: 2 * 60 * 1000,
   });
 
   const rolesQuery = useQuery({
@@ -93,6 +96,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { data } = await supabase.from("user_roles").select("role").eq("user_id", userId!);
       return data ?? [];
     },
+    // Roles change only when an admin edits them: no refetch on every focus (was every 30 s).
+    staleTime: 10 * 60 * 1000,
+    refetchOnWindowFocus: false,
   });
 
   const rolesList = (rolesQuery.data ?? []).map((r) => r.role as "admin" | "finance" | "support" | "user");

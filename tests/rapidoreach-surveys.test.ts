@@ -15,7 +15,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
   },
 }));
 
-import { fetchRapidoReachSurveys, SurveyNetworkUnavailable } from "@/lib/surveys/survey-feed.server";
+import { clearSurveyProviderRowCache, fetchRapidoReachSurveys, SurveyNetworkUnavailable } from "@/lib/surveys/survey-feed.server";
 
 const baseParams = {
   userId: "user-1",
@@ -35,6 +35,7 @@ function mockFetch(status: number, json: unknown) {
 
 describe("fetchRapidoReachSurveys", () => {
   beforeEach(() => {
+    clearSurveyProviderRowCache(); // provider rows are cached for 60 s in production
     process.env.RAPIDOREACH_APP_KEY = "test-key-123";
     providerRow = { app_id: "APP1", enabled: true, status: "live", reward_multiplier: 0.8 };
   });

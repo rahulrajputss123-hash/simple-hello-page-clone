@@ -292,6 +292,8 @@ export function ProofReviews() {
                             <img
                               src={proof.url}
                               alt={`Proof screenshot ${idx + 1}`}
+                              loading="lazy"
+                              decoding="async"
                               className="h-32 w-auto max-w-[200px] rounded-xl border border-border object-contain hover:opacity-80 transition-opacity"
                               title="Click to view full size"
                             />

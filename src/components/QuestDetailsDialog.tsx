@@ -866,6 +866,8 @@ function NetworkQuestProviderGrid({
                     src={provider.logoUrl}
                     alt={provider.name}
                     className="h-8 w-auto object-contain"
+                    loading="lazy"
+                    decoding="async"
                   />
                 ) : (
                   <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/20 text-xs font-bold text-primary">

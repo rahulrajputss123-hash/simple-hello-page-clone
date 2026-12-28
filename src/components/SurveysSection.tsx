@@ -143,6 +143,8 @@ function SurveyCard({ survey }: { survey: Survey }) {
                 src={providerImage}
                 alt={providerName}
                 className="h-5 w-5 shrink-0 object-contain"
+                loading="lazy"
+                decoding="async"
                 onError={() => setImageBroken(true)}
               />
               <span 
@@ -205,6 +207,8 @@ function SurveyCard({ survey }: { survey: Survey }) {
               src={providerImage}
               alt={providerName}
               className="h-5 w-5 shrink-0 object-contain"
+              loading="lazy"
+              decoding="async"
               onError={() => setImageBroken(true)}
             />
             <span 
