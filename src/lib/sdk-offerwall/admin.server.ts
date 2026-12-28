@@ -1,9 +1,44 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 import type { PublicSdkOfferwallProvider, SdkOfferwallProvider, SdkProviderInput } from "./types";
+import {
+  OFFERWALL_HOME_CARDS_KEY,
+  OFFERWALL_HOME_CARDS_MAX,
+  OFFERWALL_HOME_CARDS_MIN,
+  normalizeOfferwallHomeCards,
+} from "./home-cards";
 import { getSdkAdapter, listSdkAdapterSlugs } from "./registry.server";
 
 const COLUMNS = "*";
+
+// 60 s in-memory cache: Home asks for this on every open.
+let _homeCardsCache: { value: number; expires: number } | null = null;
+
+/** Offerwall cards shown on Home / Offers before "View All" (admin setting, default 6). */
+export async function getOfferwallHomeCardsImpl(): Promise<number> {
+  if (_homeCardsCache && _homeCardsCache.expires > Date.now()) return _homeCardsCache.value;
+  const { data, error } = await supabaseAdmin
+    .from("app_settings")
+    .select("value")
+    .eq("key", OFFERWALL_HOME_CARDS_KEY)
+    .maybeSingle();
+  if (error) throw error;
+  const value = normalizeOfferwallHomeCards((data as { value?: unknown } | null)?.value);
+  _homeCardsCache = { value, expires: Date.now() + 60_000 };
+  return value;
+}
+
+export async function setOfferwallHomeCardsImpl(cards: number): Promise<number> {
+  if (!Number.isInteger(cards) || cards < OFFERWALL_HOME_CARDS_MIN || cards > OFFERWALL_HOME_CARDS_MAX) {
+    throw new Error(`Cards must be a whole number from ${OFFERWALL_HOME_CARDS_MIN} to ${OFFERWALL_HOME_CARDS_MAX}.`);
+  }
+  const { error } = await supabaseAdmin
+    .from("app_settings")
+    .upsert({ key: OFFERWALL_HOME_CARDS_KEY, value: cards } as never, { onConflict: "key" });
+  if (error) throw error;
+  _homeCardsCache = null;
+  return cards;
+}
 
 /** Admin: full provider configuration list, ordered for the wall. */
 export async function listSdkProvidersImpl(): Promise<

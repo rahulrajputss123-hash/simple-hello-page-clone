@@ -29,6 +29,7 @@ export function SurveySettingsPanel() {
   const [localCpxEnabled, setLocalCpxEnabled] = useState<boolean | null>(null);
   const [localTheoremreachEnabled, setLocalTheoremreachEnabled] = useState<boolean | null>(null);
   const [localTimewallEnabled, setLocalTimewallEnabled] = useState<boolean | null>(null);
+  const [localRapidoreachEnabled, setLocalRapidoreachEnabled] = useState<boolean | null>(null);
 
   const mutation = useMutation({
     mutationFn: (variables: {
@@ -36,6 +37,7 @@ export function SurveySettingsPanel() {
       cpxEnabled: boolean;
       theoremreachEnabled: boolean;
       timewallEnabled: boolean;
+      rapidoreachEnabled: boolean;
     }) => updateSettings({ data: variables }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["survey-admin-settings"] });
@@ -45,6 +47,7 @@ export function SurveySettingsPanel() {
       setLocalCpxEnabled(null);
       setLocalTheoremreachEnabled(null);
       setLocalTimewallEnabled(null);
+      setLocalRapidoreachEnabled(null);
     },
     onError: (error: Error) => {
       console.error("Mutation error:", error);
@@ -80,12 +83,14 @@ export function SurveySettingsPanel() {
   const cpxEnabled = localCpxEnabled ?? data.cpxEnabled;
   const theoremreachEnabled = localTheoremreachEnabled ?? data.theoremreachEnabled;
   const timewallEnabled = localTimewallEnabled ?? data.timewallEnabled;
+  const rapidoreachEnabled = localRapidoreachEnabled ?? data.rapidoreachEnabled ?? false;
 
   const hasChanges =
     localSectionEnabled !== null ||
     localCpxEnabled !== null ||
     localTheoremreachEnabled !== null ||
-    localTimewallEnabled !== null;
+    localTimewallEnabled !== null ||
+    localRapidoreachEnabled !== null;
 
   const handleSave = () => {
     const payload = {
@@ -93,6 +98,7 @@ export function SurveySettingsPanel() {
       cpxEnabled: localCpxEnabled ?? data.cpxEnabled,
       theoremreachEnabled: localTheoremreachEnabled ?? data.theoremreachEnabled,
       timewallEnabled: localTimewallEnabled ?? data.timewallEnabled,
+      rapidoreachEnabled: localRapidoreachEnabled ?? data.rapidoreachEnabled ?? false,
     };
     
     console.log("Saving survey settings:", payload);
@@ -165,6 +171,21 @@ export function SurveySettingsPanel() {
               disabled={!sectionEnabled}
             />
           </div>
+
+          {/* RapidoReach */}
+          <div className="flex items-center justify-between py-3 border-t">
+            <div className="space-y-0.5">
+              <Label>RapidoReach</Label>
+              <div className="text-xs text-muted-foreground">
+                Affects: home surveys and /surveys only. Needs the RapidoReach provider enabled/live in SDK Offerwalls
+              </div>
+            </div>
+            <Switch
+              checked={rapidoreachEnabled}
+              onCheckedChange={(checked) => setLocalRapidoreachEnabled(checked)}
+              disabled={!sectionEnabled}
+            />
+          </div>
         </div>
 
         {/* Save Button */}
@@ -187,7 +208,8 @@ export function SurveySettingsPanel() {
           <ul className="space-y-1 text-muted-foreground">
             <li>• Disabling Survey Section hides the entire section on home page</li>
             <li>• Disabling a network removes it from home surveys AND quests</li>
-            <li>• Networks require env vars (CPX_SECURE_HASH, THEOREMREACH_SECRET_KEY, etc.)</li>
+            <li>• Networks require env vars (CPX_SECURE_HASH, THEOREMREACH_SECRET_KEY, RAPIDOREACH_APP_KEY, etc.)</li>
+            <li>• RapidoReach is shown only in survey cards, not in quests</li>
             <li>• Changes take effect immediately</li>
           </ul>
         </div>

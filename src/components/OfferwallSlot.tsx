@@ -195,13 +195,22 @@ const OfferwallCard = memo(function OfferwallCard({
   );
 });
 
-export function OfferwallSlot({ limit, activeTimeQuestKey }: { limit?: number; activeTimeQuestKey?: string | null }) {
+export function OfferwallSlot({
+  limit,
+  placement,
+  activeTimeQuestKey,
+}: {
+  limit?: number;
+  /** "home": the card count the admin set for Home / Offers (the rest is on /offerwall). */
+  placement?: "home";
+  activeTimeQuestKey?: string | null;
+}) {
   const { session } = useAuth();
   const fetchProviders = useServerFn(listSdkOfferwallProviders);
 
   const providers = useQuery({
-    queryKey: ["sdk-offerwall-public", limit ?? "all"],
-    queryFn: () => fetchProviders({ data: limit ? { limit } : {} }),
+    queryKey: ["sdk-offerwall-public", placement ?? limit ?? "all"],
+    queryFn: () => fetchProviders({ data: placement ? { placement } : limit ? { limit } : {} }),
     // Provider list is admin-configured and does not change within a session.
     staleTime: 10 * 60 * 1000,
     gcTime: 20 * 60 * 1000,

@@ -23,7 +23,7 @@ export const Route = createFileRoute("/_authenticated/surveys")({
 
 type Survey = {
   id: string;
-  network: "cpxresearch" | "theoremreach" | "timewall";
+  network: "cpxresearch" | "theoremreach" | "timewall" | "rapidoreach";
   title: string;
   payoutCoins: number;
   loi: number;

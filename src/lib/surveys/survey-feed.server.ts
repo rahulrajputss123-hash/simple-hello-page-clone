@@ -45,11 +45,19 @@ export async function getSurveySettings(): Promise<{
   cpxEnabled: boolean;
   theoremreachEnabled: boolean;
   timewallEnabled: boolean;
+  /** Default OFF: needs the RapidoReach provider enabled + callback verified first. */
+  rapidoreachEnabled: boolean;
 }> {
   const { data } = await supabaseAdmin
     .from("app_settings")
     .select("key, value")
-    .in("key", ["survey_section_enabled", "cpx_enabled", "theoremreach_enabled", "timewall_enabled"]);
+    .in("key", [
+      "survey_section_enabled",
+      "cpx_enabled",
+      "theoremreach_enabled",
+      "timewall_enabled",
+      "rapidoreach_enabled",
+    ]);
 
   const settings = (data ?? []).reduce(
     (acc, row) => {
@@ -64,6 +72,7 @@ export async function getSurveySettings(): Promise<{
     cpxEnabled: settings.cpx_enabled ?? true,
     theoremreachEnabled: settings.theoremreach_enabled ?? true,
     timewallEnabled: settings.timewall_enabled ?? true,
+    rapidoreachEnabled: settings.rapidoreach_enabled ?? false,
   };
 }
 
@@ -80,6 +89,9 @@ function canFetchNetwork(network: SurveyNetwork, settings: Awaited<ReturnType<ty
       return Boolean(process.env.THEOREMREACH_API_KEY && process.env.THEOREMREACH_SECRET_KEY);
     case "timewall":
       return settings.timewallEnabled;
+    case "rapidoreach":
+      if (!settings.rapidoreachEnabled) return false;
+      return Boolean(process.env.RAPIDOREACH_APP_KEY);
     default:
       return false;
   }
@@ -145,7 +157,7 @@ async function logSurveyInventory(params: {
   }
 }
 
-export type SurveyNetwork = "cpxresearch" | "theoremreach" | "timewall";
+export type SurveyNetwork = "cpxresearch" | "theoremreach" | "timewall" | "rapidoreach";
 
 export type Survey = {
   id: string;
@@ -172,6 +184,8 @@ export type SurveyFeedParams = {
   ip: string;
   countryCode: string;
   userAgent: string;
+  /** User city (from the platform geo header). Needed by RapidoReach; other networks ignore it. */
+  city?: string | undefined;
   allowedNetworks: SurveyNetwork[];
   minPayoutUsd?: number;
   maxLoi?: number;
@@ -252,6 +266,9 @@ export async function fetchSurveyFeed(params: SurveyFeedParams): Promise<SurveyF
           case "timewall":
             surveys = []; // Timewall has no list API
             break;
+          case "rapidoreach":
+            surveys = await fetchRapidoReachSurveys(params);
+            break;
           default:
             surveys = [];
         }
@@ -275,6 +292,7 @@ export async function fetchSurveyFeed(params: SurveyFeedParams): Promise<SurveyF
       else if (network === "theoremreach" && !settings.theoremreachEnabled)
         reason = "TheoremReach disabled";
       else if (network === "timewall" && !settings.timewallEnabled) reason = "Timewall disabled";
+      else if (network === "rapidoreach" && !settings.rapidoreachEnabled) reason = "RapidoReach disabled";
       else reason = "Missing env vars";
 
       networks.push({ network, ok: false, count: 0, reason });
@@ -424,6 +442,100 @@ async function fetchCPXSurveys(params: SurveyFeedParams): Promise<Survey[]> {
     conversionRate: Number(s.conversion_rate || 0),
     entryLink: s.href || "",
   }));
+}
+
+/**
+ * Fetch RapidoReach surveys (Survey API).
+ *
+ * POST https://www.rapidoreach.com/getallsurveys-api   header X-RapidoReach-Api-Key (server only)
+ * Body: UserId, AppId, IpAddress, City, CountryLanguageCode (required) + DateOfBirth / Gender / ZipCode
+ * (only when the user filled the survey profile, so a user without a profile still gets basic surveys).
+ * Reply: ErrorCode SUCCESS + Data[] (SurveyNumber, SurveyUrl, Reward, LOI, CPI, MatchingPercentage ...).
+ *
+ *  - SurveyUrl is user-bound and is returned UNCHANGED as entryLink (never the internal `Link`).
+ *  - Credit comes from the S2S callback (processSdkPostback / rapidoreach adapter), not from this list.
+ *    So nothing is listed unless the RapidoReach provider row is enabled: otherwise users would finish
+ *    surveys and the callback would be rejected.
+ *  - CPI is the publisher amount in USD; the user-facing figure is CPI x provider reward_multiplier.
+ */
+export async function fetchRapidoReachSurveys(params: SurveyFeedParams): Promise<Survey[]> {
+  const apiKey = process.env.RAPIDOREACH_APP_KEY;
+  if (!apiKey) throw new Error("Missing env: RAPIDOREACH_APP_KEY");
+  if (!/^[A-Z]{2}$/.test(params.countryCode)) {
+    throw new Error(`Invalid country code: ${params.countryCode}`);
+  }
+  const city = params.city?.trim();
+  if (!city) throw new SurveyNetworkUnavailable("City unknown");
+
+  const { data: provider } = await supabaseAdmin
+    .from("sdk_offerwall_providers")
+    .select("app_id, enabled, status, reward_multiplier")
+    .eq("slug", "rapidoreach")
+    .maybeSingle();
+  const appId = provider?.app_id?.trim();
+  if (!appId) throw new Error("RapidoReach app id is not configured");
+  if (!provider?.enabled || provider.status === "disabled") {
+    throw new SurveyNetworkUnavailable("RapidoReach provider is not enabled");
+  }
+  const multiplier = Number(provider.reward_multiplier) || 0.8;
+
+  const body: Record<string, string> = {
+    UserId: params.userId,
+    AppId: appId,
+    IpAddress: params.ip,
+    City: city,
+    CountryLanguageCode: `ENG-${params.countryCode}`,
+  };
+  if (params.profile) {
+    if (params.profile.birthDate) body["DateOfBirth"] = String(params.profile.birthDate).slice(0, 10);
+    body["Gender"] = params.profile.gender === "male" ? "M" : "F";
+    const zip = postalCodeForNetwork(params.profile.postalCode, params.countryCode, params.profile.countryCode);
+    if (zip) body["ZipCode"] = zip;
+  }
+
+  const response = await fetch("https://www.rapidoreach.com/getallsurveys-api", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-RapidoReach-Api-Key": apiKey },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const data = (await response.json().catch(() => null)) as {
+    ErrorCode?: string;
+    Data?: Array<Record<string, unknown>>;
+  } | null;
+  const code = data?.ErrorCode ?? "";
+
+  if (!response.ok) {
+    // Validation paths answer HTTP 400 with an ErrorCode: the user/country simply has no surveys.
+    if (response.status === 400 && (code === "INVALID_PROFILE" || code === "COUNTRY_LANGUAGE_UNSUPPORTED")) {
+      throw new SurveyNetworkUnavailable(code);
+    }
+    throw new Error(`HTTP ${response.status}${code ? `: ${code}` : ""}`);
+  }
+  if (code === "NOT_FOUND" || code === "FRAUD_BLOCKED") {
+    throw new SurveyNetworkUnavailable(code === "NOT_FOUND" ? "No surveys for this user/country" : "User not eligible");
+  }
+  if (code !== "SUCCESS") throw new Error(`RapidoReach ${code || "bad response"}`);
+
+  const surveys: Survey[] = [];
+  for (const s of data?.Data ?? []) {
+    const url = typeof s["SurveyUrl"] === "string" ? s["SurveyUrl"] : "";
+    if (!url.startsWith("https://")) continue; // only the exact user-bound URL we were given
+    const cpi = Number(s["CPI"]);
+    const loi = Number(s["LOI"] ?? 0);
+    const match = Number(s["MatchingPercentage"]);
+    surveys.push({
+      id: String(s["SurveyNumber"] ?? ""),
+      network: "rapidoreach",
+      title: `${loi} min survey`,
+      payoutUsd: Number.isFinite(cpi) ? cpi * multiplier : 0,
+      loi: Number.isFinite(loi) ? loi : 0,
+      ...(Number.isFinite(match) ? { conversionRate: match } : {}),
+      entryLink: url,
+    });
+  }
+  if (surveys.length === 0) throw new SurveyNetworkUnavailable("No surveys for this user/country");
+  return surveys;
 }
 
 /**

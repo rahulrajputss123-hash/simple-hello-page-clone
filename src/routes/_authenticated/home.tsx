@@ -262,7 +262,7 @@ function HomePage() {
             iconSrc="/icons/icon-offerwall.webp"
             title="Offerwall"
           />
-          <OfferwallSlot limit={6} />
+          <OfferwallSlot placement="home" />
           <div className="mt-3 flex justify-center">
             <Link
               to="/offerwall"
