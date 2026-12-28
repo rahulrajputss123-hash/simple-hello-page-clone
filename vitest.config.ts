@@ -48,6 +48,7 @@ export default defineConfig({
       'tests/rapidoreach-surveys.test.ts',
       'tests/rapidoreach-diagnose.test.ts',
       'tests/plain-text.test.ts',
+      'tests/admin-settings-guard.test.ts',
       'tests/server-import-exports.test.ts',
       'tests/section-ranking.test.ts',
       'tests/offer-link.test.ts',
