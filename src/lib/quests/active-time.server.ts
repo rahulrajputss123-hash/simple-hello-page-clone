@@ -29,6 +29,24 @@ type GraceResult = {
   graceUntil: string | null;
 };
 
+/** Postgres foreign_key_violation (23503), as returned by PostgREST for an RPC. */
+export function isForeignKeyViolation(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  return error.code === "23503" || /violates foreign key constraint/i.test(error.message ?? "");
+}
+
+/** Make sure profiles.id = userId exists (idempotent). Never throws: the retry reports the real error. */
+async function ensureProfileRow(userId: string): Promise<void> {
+  try {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data } = await supabaseAdmin.auth.admin.getUserById(userId);
+    const { ensureProfileImpl } = await import("../coinquest.server");
+    await ensureProfileImpl({ userId, email: data.user?.email ?? null });
+  } catch (err) {
+    console.error("[active-time] ensureProfile failed:", err instanceof Error ? err.message : err);
+  }
+}
+
 /**
  * Process an active time ping - calls atomic Postgres function
  * 
@@ -56,7 +74,16 @@ export async function processActiveTimePing(
   try {
     // Call atomic Postgres function with service-role client
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data, error } = await (db as any).rpc("ping_active_time", params);
+    let { data, error } = await (db as any).rpc("ping_active_time", params);
+    // First ping inserts quest_active_time_progress(user_id -> profiles.id). If the profile row does not
+    // exist yet (signup race / profile never created) that insert fails with FK violation 23503.
+    // Create the profile once (same ensureProfileImpl the check-in quest uses) and retry the ping once.
+    if (error && isForeignKeyViolation(error)) {
+      console.warn("[active-time] ping hit a missing profile row, creating it and retrying once");
+      await ensureProfileRow(userId);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ({ data, error } = await (db as any).rpc("ping_active_time", params));
+    }
 
     if (error) {
       console.error(`[active-time] RPC ERROR:`, {

@@ -17,6 +17,21 @@ export class ProviderTimeoutError extends Error {
   readonly kind = "timeout" as const;
 }
 
+/**
+ * The provider's request limit is used up (our own shared limiter said no, or the provider answered 429).
+ * Not a failure: the refresh is deferred and the cached feed keeps being served.
+ */
+export class ProviderRateLimitedError extends Error {
+  readonly kind = "rate_limited" as const;
+  constructor(
+    readonly providerSlug: string,
+    readonly retryAfterSeconds: number,
+    message?: string,
+  ) {
+    super(message ?? `${providerSlug} request limit reached, retry in ${retryAfterSeconds}s`);
+  }
+}
+
 export function isProviderAuthFailure(err: unknown): boolean {
   return err instanceof ProviderAuthError || err instanceof ProviderCircuitOpenError;
 }
