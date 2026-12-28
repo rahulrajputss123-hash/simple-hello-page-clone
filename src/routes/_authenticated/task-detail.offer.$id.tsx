@@ -1,22 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { Check, Globe, Info, Smartphone } from "lucide-react";
-import { toast } from "sonner";
-import { useState } from "react";
 
 import { AppShell } from "@/components/AppShell";
 import { BackLink } from "@/components/marketplace/Preview";
 import { SectionHeading } from "@/components/SectionHeading";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
+import { getOfferTasks } from "@/lib/offer-tasks.functions.user";
+import { useStartOfferTask } from "@/lib/offers/useStartOfferTask";
+import { toPlainText } from "@/lib/text/plain-text";
 import { formatMoney } from "@/lib/coinquest";
 import { formatCountryLabel } from "@/lib/format-countries";
-import { getOfferTasks, checkOfferTaskEligibility } from "@/lib/offer-tasks.functions.user";
-import { trackOfferClick } from "@/lib/offers.functions";
-import { resolveOfferClickUrl } from "@/lib/offers/click-url";
-import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
-import { useOfferActions } from "@/lib/offers/useOfferActions";
 
 export const Route = createFileRoute("/_authenticated/task-detail/offer/$id")({
   head: () => ({ meta: [{ title: "Offer Task — CashGPT" }] }),
@@ -49,12 +45,8 @@ function renderTextWithLinks(text: string) {
 function OfferTaskDetailPage() {
   const { id } = Route.useParams();
   const { session } = useAuth();
-  const navigate = useNavigate();
   const fetchTasks = useServerFn(getOfferTasks);
-  const trackClick = useServerFn(trackOfferClick);
-  const { claimOffer } = useOfferActions();
-  const checkEligibility = useServerFn(checkOfferTaskEligibility);
-  const [starting, setStarting] = useState(false);
+  const { start, starting } = useStartOfferTask();
 
   const tasks = useQuery({
     queryKey: ["offer-tasks", session?.user.id],
@@ -64,57 +56,8 @@ function OfferTaskDetailPage() {
 
   const task = tasks.data?.find((t: any) => t.id === id);
 
-  const handleStart = async () => {
-    if (!task) return;
-    
-    setStarting(true);
-    try {
-      // Check eligibility first
-      const eligible = await checkEligibility({ data: { taskId: id } });
-      if (eligible.error) {
-        toast.error(eligible.error);
-        setStarting(false);
-        return;
-      }
-
-      // Same flow as the Tasks list: Torox links come from the server, every other provider gets the
-      // per-user tracking link built here. No valid link (no user / leftover placeholder) = nothing opens.
-      if (task.provider_slug === "torox" && task.click_url?.startsWith(TOROX_CLICK_URL_SENTINEL)) {
-        claimOffer.mutate(
-          {
-            offerId: task.offer_id,
-            proofUrl: null,
-            hasClickUrl: true,
-            clickUrl: task.click_url,
-            provider_slug: task.provider_slug,
-            external_offer_id: task.external_offer_id,
-          },
-          {
-            onSuccess: () => toast.success("Offer opened! Complete it to earn your reward."),
-            onSettled: () => setStarting(false),
-          },
-        );
-        return;
-      }
-      const link = resolveOfferClickUrl({
-        click_url: task.click_url,
-        provider_slug: task.provider_slug,
-        external_offer_id: task.external_offer_id,
-        userId: session?.user.id,
-      });
-      if (link.ok) {
-        void trackClick({ data: { offerId: task.offer_id } }).catch(() => {});
-        window.open(link.url, "_blank", "noopener,noreferrer");
-        toast.success("Offer opened! Complete it to earn your reward.");
-      } else {
-        toast.error(link.error);
-      }
-    } catch (error) {
-      console.error("Failed to start offer:", error);
-      toast.error(error instanceof Error ? error.message : "Failed to start offer");
-    } finally {
-      setStarting(false);
-    }
+  const handleStart = () => {
+    if (task) void start(task);
   };
 
   if (tasks.isLoading) {
@@ -135,7 +78,9 @@ function OfferTaskDetailPage() {
     );
   }
 
-  const steps = Array.isArray(task.steps) ? task.steps : [];
+  const steps: string[] = (Array.isArray(task.steps) ? task.steps : [])
+    .map((step: unknown) => toPlainText(step))
+    .filter((step: string) => step.length > 0);
   const devices = task.devices || [];
   const countryFlag = (task.countries?.length || 0) === 0 ? "🌍" : "🇺🇸";
   
@@ -179,7 +124,7 @@ function OfferTaskDetailPage() {
         )}
       </section>
 
-      {task.description && (
+      {toPlainText(task.description) && (
         <>
           <SectionHeading
             variant="ribbon"
@@ -188,7 +133,7 @@ function OfferTaskDetailPage() {
             title="About This Task"
           />
           <div className="surface-card p-4 text-sm leading-relaxed text-foreground whitespace-pre-line">
-            {renderTextWithLinks(task.description)}
+            {renderTextWithLinks(toPlainText(task.description))}
           </div>
         </>
       )}
@@ -203,7 +148,7 @@ function OfferTaskDetailPage() {
           />
           <div className="surface-card p-4">
             <ol className="space-y-3">
-              {steps.map((step, idx) => (
+              {steps.map((step: string, idx: number) => (
                 <li key={idx} className="flex gap-3 text-sm">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
                     {idx + 1}

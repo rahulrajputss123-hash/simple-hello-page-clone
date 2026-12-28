@@ -10,6 +10,7 @@ import { BackLink } from "@/components/marketplace/Preview";
 import { SectionHeading } from "@/components/SectionHeading";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
+import { toPlainText } from "@/lib/text/plain-text";
 import { formatMoney } from "@/lib/coinquest";
 import { formatCountryLabel } from "@/lib/format-countries";
 import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.user";
@@ -106,7 +107,9 @@ function SurveyTaskDetailPage() {
     );
   }
 
-  const steps = Array.isArray(task.steps) ? task.steps : [];
+  const steps: string[] = (Array.isArray(task.steps) ? task.steps : [])
+    .map((step: unknown) => toPlainText(step))
+    .filter((step: string) => step.length > 0);
   const devices = task.devices || [];
   const countryFlag = (task.countries?.length || 0) === 0 ? "🌍" : "🇺🇸";
   
@@ -150,7 +153,7 @@ function SurveyTaskDetailPage() {
         )}
       </section>
 
-      {task.description && (
+      {toPlainText(task.description) && (
         <>
           <SectionHeading
             variant="ribbon"
@@ -159,7 +162,7 @@ function SurveyTaskDetailPage() {
             title="About This Task"
           />
           <div className="surface-card p-4 text-sm leading-relaxed text-foreground whitespace-pre-line">
-            {renderTextWithLinks(task.description)}
+            {renderTextWithLinks(toPlainText(task.description))}
           </div>
         </>
       )}
@@ -174,7 +177,7 @@ function SurveyTaskDetailPage() {
           />
           <div className="surface-card p-4">
             <ol className="space-y-3">
-              {steps.map((step, idx) => (
+              {steps.map((step: string, idx: number) => (
                 <li key={idx} className="flex gap-3 text-sm">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
                     {idx + 1}

@@ -130,8 +130,7 @@ describe("no code path opens a raw offer click_url", () => {
   const files = [
     "src/components/OfferDetailsView.tsx",
     "src/lib/offers/useOfferActions.ts",
-    "src/routes/_authenticated/task.tsx",
-    "src/routes/_authenticated/task-detail.offer.$id.tsx",
+    "src/lib/offers/useStartOfferTask.ts",
   ];
   for (const f of files) {
     it(`${f} builds the link with resolveOfferClickUrl`, () => {
@@ -139,6 +138,17 @@ describe("no code path opens a raw offer click_url", () => {
       expect(src).toContain("resolveOfferClickUrl");
       // window.open must never receive a raw click_url / clickUrl value
       expect(src).not.toMatch(/window\.open\(\s*(offer|task|input)\??\.(click_url|clickUrl)\b/);
+    });
+  }
+});
+
+describe("offer task start flow is shared", () => {
+  for (const f of ["src/routes/_authenticated/task.tsx", "src/routes/_authenticated/task-detail.offer.$id.tsx"]) {
+    it(`${f} uses useStartOfferTask and never opens links itself`, () => {
+      const src = readFileSync(f, "utf8");
+      expect(src).toContain("useStartOfferTask");
+      expect(src).not.toMatch(/window\.open\(\s*(offer|task|input)\??\.(click_url|clickUrl)\b/);
+      expect(src).not.toContain("checkOfferTaskEligibility");
     });
   }
 });
