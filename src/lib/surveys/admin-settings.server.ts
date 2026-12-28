@@ -15,6 +15,8 @@ const surveySettingsSchema = z.object({
   cpxEnabled: z.boolean(),
   theoremreachEnabled: z.boolean(),
   timewallEnabled: z.boolean(),
+  // optional so older payloads do not reset it
+  rapidoreachEnabled: z.boolean().optional(),
 });
 
 export type SurveyAdminSettings = z.infer<typeof surveySettingsSchema>;
@@ -35,6 +37,7 @@ export const getSurveyAdminSettings = createServerFn({ method: "GET" })
           "cpx_enabled",
           "theoremreach_enabled",
           "timewall_enabled",
+          "rapidoreach_enabled",
         ]);
 
       const settings = (data ?? []).reduce(
@@ -51,6 +54,7 @@ export const getSurveyAdminSettings = createServerFn({ method: "GET" })
         cpxEnabled: settings.cpx_enabled ?? true,
         theoremreachEnabled: settings.theoremreach_enabled ?? true,
         timewallEnabled: settings.timewall_enabled ?? true,
+        rapidoreachEnabled: settings.rapidoreach_enabled ?? false,
       };
 
       // If any settings are missing, insert them
@@ -66,6 +70,10 @@ export const getSurveyAdminSettings = createServerFn({ method: "GET" })
       }
       if (!data?.find((s) => s.key === "timewall_enabled")) {
         missingSettings.push({ key: "timewall_enabled", value: "true" });
+      }
+
+      if (!data?.find((s) => s.key === "rapidoreach_enabled")) {
+        missingSettings.push({ key: "rapidoreach_enabled", value: "false" });
       }
 
       if (missingSettings.length > 0) {
@@ -103,6 +111,12 @@ export const updateSurveyAdminSettings = createServerFn({ method: "POST" })
         { key: "theoremreach_enabled", value: String(data.theoremreachEnabled) },
         { key: "timewall_enabled", value: String(data.timewallEnabled) },
       ];
+      if (data.rapidoreachEnabled !== undefined) {
+        settingsToUpdate.push({
+          key: "rapidoreach_enabled",
+          value: String(data.rapidoreachEnabled),
+        });
+      }
 
       console.log("Upserting settings:", settingsToUpdate);
 

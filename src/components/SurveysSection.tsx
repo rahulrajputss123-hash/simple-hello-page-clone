@@ -25,7 +25,7 @@ import { useState } from "react";
 
 type Survey = {
   id: string;
-  network: "cpxresearch" | "theoremreach" | "timewall";
+  network: "cpxresearch" | "theoremreach" | "timewall" | "rapidoreach";
   title: string;
   payoutCoins: number; // Already converted with multiplier
   loi: number; // Minutes

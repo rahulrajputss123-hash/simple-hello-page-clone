@@ -37,6 +37,14 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
       const ip = detectIpFromRequest();
       const countryCode = detectCountryFromRequest();
       const userAgent = request?.headers?.get("user-agent") || "Mozilla/5.0";
+      // Vercel geo header (URL-encoded). RapidoReach needs the city; others ignore it.
+      const rawCity = request?.headers?.get("x-vercel-ip-city") ?? "";
+      let city: string | undefined;
+      try {
+        city = rawCity ? decodeURIComponent(rawCity).trim() || undefined : undefined;
+      } catch {
+        city = undefined;
+      }
 
       if (!ip || !countryCode) {
         return {
@@ -62,7 +70,7 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
         supabaseAdmin
           .from("sdk_offerwall_providers")
           .select("slug, reward_multiplier")
-          .in("slug", ["cpxresearch", "theoremreach", "timewall"]),
+          .in("slug", ["cpxresearch", "theoremreach", "timewall", "rapidoreach"]),
       ]);
 
       const rate = Number(exchangeRate?.value ?? 100);
@@ -100,10 +108,11 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
         : null;
 
       // Determine which networks to fetch based on settings
-      const allowedNetworks: ("cpxresearch" | "theoremreach" | "timewall")[] = [];
+      const allowedNetworks: ("cpxresearch" | "theoremreach" | "timewall" | "rapidoreach")[] = [];
       if (settings.cpxEnabled) allowedNetworks.push("cpxresearch");
       if (settings.theoremreachEnabled) allowedNetworks.push("theoremreach");
       if (settings.timewallEnabled) allowedNetworks.push("timewall");
+      if (settings.rapidoreachEnabled) allowedNetworks.push("rapidoreach");
 
       // Fetch surveys
       const result = await fetchSurveyFeedImpl({
@@ -112,6 +121,7 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
         ip,
         countryCode,
         userAgent,
+        city,
         allowedNetworks,
         profile,
       });
@@ -153,9 +163,28 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
           };
         });
 
+      const rapidoreachSurveys = result.surveys
+        .filter((s) => s.network === "rapidoreach")
+        .map((s) => {
+          const multiplier = multiplierBySlug.get("rapidoreach") ?? 0.8;
+          return {
+            id: s.id,
+            network: s.network,
+            title: `${s.loi} min survey`,
+            // s.payoutUsd already includes the provider multiplier (CPI x multiplier)
+            payoutCoins: Math.round(s.payoutUsd * rate),
+            payoutUsd: s.payoutUsd,
+            loi: s.loi,
+            rating: s.rating,
+            conversionRate: s.conversionRate,
+            entryLink: s.entryLink,
+            _multiplier: multiplier,
+          };
+        })
+        .map(({ _multiplier, ...card }) => card);
       // Mix surveys based on performance score
       // Score = (conversion × 0.6) + (rating × 20 × 0.3) + (payout × 10 × 0.1)
-      const allSurveys = [...cpxSurveys, ...theoremreachSurveys];
+      const allSurveys = [...cpxSurveys, ...theoremreachSurveys, ...rapidoreachSurveys];
       
       allSurveys.sort((a, b) => {
         const scoreA = 

@@ -29,6 +29,7 @@ export const SURVEY_PROVIDER_NAMES: Record<string, string> = {
   cpxresearch: "CPX",
   theoremreach: "TheoremReach",
   timewall: "Timewall",
+  rapidoreach: "RapidoReach",
 };
 
 /**
@@ -46,5 +47,9 @@ export const SURVEY_PROVIDER_COLORS: Record<string, { bg: string; border: string
   timewall: {
     bg: "rgba(8, 152, 248, 0.10)", // Blue tint
     border: "rgba(8, 152, 248, 0.20)",
+  },
+  rapidoreach: {
+    bg: "rgba(249, 115, 22, 0.10)", // Orange tint
+    border: "rgba(249, 115, 22, 0.20)",
   },
 };
