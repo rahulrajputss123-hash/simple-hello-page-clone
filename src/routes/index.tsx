@@ -15,6 +15,7 @@ export const Route = createFileRoute("/")({
       { name: "description", content: LANDING_DESCRIPTION },
       { name: "robots", content: "index,follow" },
       { name: "offerwall-verification", content: "ow-13ab977773b26992329c" },
+      { name: "mitgo-verification", content: "5053d379-753a-4b2e-8c03-7c10740d1e1b" },
       { property: "og:type", content: "website" },
       { property: "og:site_name", content: "CashGPT" },
       { property: "og:title", content: LANDING_TITLE },
