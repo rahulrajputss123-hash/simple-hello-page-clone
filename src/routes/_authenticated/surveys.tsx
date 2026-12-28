@@ -42,7 +42,17 @@ function SurveysPage() {
     gcTime: 10 * 60 * 1000,
   });
 
-  const surveys = data?.surveys ?? [];
+  const allSurveys: Survey[] = (data?.surveys ?? []) as Survey[];
+  const [networkFilter, setNetworkFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<"default" | "pay" | "time">("default");
+
+  // Only offer filter chips for networks that actually have surveys right now.
+  const availableNetworks = Array.from(new Set(allSurveys.map((s) => s.network)));
+  const activeFilter = availableNetworks.includes(networkFilter as Survey["network"]) ? networkFilter : "all";
+
+  let surveys = activeFilter === "all" ? allSurveys : allSurveys.filter((s) => s.network === activeFilter);
+  if (sortBy === "pay") surveys = [...surveys].sort((a, b) => b.payoutCoins - a.payoutCoins);
+  else if (sortBy === "time") surveys = [...surveys].sort((a, b) => a.loi - b.loi);
   
   // Insert Timewall cards at specific positions for grid view
   const surveysWithTimewallCards = [...surveys];
@@ -83,6 +93,54 @@ function SurveysPage() {
         </p>
       )}
 
+      {/* Filter + sort */}
+      {!isLoading && allSurveys.length > 0 && (
+        <div className="space-y-2">
+          {availableNetworks.length > 1 && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {["all", ...availableNetworks].map((n) => (
+                <button
+                  key={n}
+                  onClick={() => {
+                    setNetworkFilter(n);
+                    setVisibleCount(9);
+                  }}
+                  className={cn(
+                    "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    activeFilter === n ? "bg-primary text-primary-foreground" : "bg-background text-foreground",
+                  )}
+                >
+                  {n === "all" ? "All" : SURVEY_PROVIDER_NAMES[n] || n}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            {(
+              [
+                ["default", "Recommended"],
+                ["pay", "Highest pay"],
+                ["time", "Shortest"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => {
+                  setSortBy(key);
+                  setVisibleCount(9);
+                }}
+                className={cn(
+                  "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                  sortBy === key ? "bg-primary text-primary-foreground" : "bg-background text-foreground",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Grid */}
       {isLoading && <SurveyGridSkeleton />}
 
@@ -90,7 +148,7 @@ function SurveysPage() {
         <EmptyState
           icon={Star}
           title="No surveys available"
-          description="Check back later for new surveys"
+          description="Complete your survey profile and check back in a few minutes. New surveys appear all day."
         />
       )}
 

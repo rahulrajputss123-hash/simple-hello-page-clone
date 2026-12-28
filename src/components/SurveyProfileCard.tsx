@@ -75,10 +75,10 @@ export function SurveyProfileCard() {
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium text-foreground">
-            Complete your profile for better surveys
+            Complete your profile, get more surveys
           </div>
           <div className="text-xs text-muted-foreground">
-            Fill in your details
+            Takes 30 seconds. Fewer "not eligible" screen-outs.
           </div>
         </div>
       </button>
