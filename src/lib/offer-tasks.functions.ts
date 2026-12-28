@@ -592,6 +592,18 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
       }
     }
 
+    // Admin "Task preview mode": the task list shows every task to this admin, but only tasks that match
+    // the admin's OWN country/device may start (effective targeting = task override, else offer).
+    // Decided on the server from the admin role + the admin's stored flag; nothing from the client.
+    const { isOfferTaskPreviewActive } = await import("./offer-tasks/preview.server");
+    if (await isOfferTaskPreviewActive(context.supabase, context.userId)) {
+      const { taskMatchesViewer } = await import("./offer-tasks/targeting");
+      if (!taskMatchesViewer(fullTask, offer, { country: userCountry, device: userDevice })) {
+        await logStartResult(context.userId, data.taskId, false, "preview_not_for_viewer", task?.display_mode);
+        return { error: "Preview only: this task is not for your country or device" };
+      }
+    }
+
     // Log successful validation
     await logStartResult(context.userId, data.taskId, true, null, task?.display_mode);
 
@@ -717,4 +729,28 @@ export const searchOffersForTasks = createServerFn({ method: "POST" })
       ...offer,
       has_task: taskedOfferIds.has(offer.id),
     }));
+  });
+
+/**
+ * Admin "Task preview mode" switch (per admin). Both functions are admin-only on the server.
+ */
+export const getOfferTaskPreviewMode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => data as {})
+  .handler(async ({ context }) => {
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    const { readOfferTaskPreviewFlag } = await import("./offer-tasks/preview.server");
+    return { enabled: await readOfferTaskPreviewFlag(context.userId) };
+  });
+
+export const setOfferTaskPreviewMode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => z.object({ enabled: z.boolean() }).parse(data))
+  .handler(async ({ context, data }) => {
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    const { writeOfferTaskPreviewFlag } = await import("./offer-tasks/preview.server");
+    await writeOfferTaskPreviewFlag(context.userId, data.enabled);
+    return { enabled: data.enabled };
   });

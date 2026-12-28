@@ -34,6 +34,8 @@ import {
   saveOfferTask,
   deleteOfferTask,
   searchOffersForTasks,
+  getOfferTaskPreviewMode,
+  setOfferTaskPreviewMode,
 } from "@/lib/offer-tasks.functions";
 
 type OfferTask = Awaited<ReturnType<typeof listOfferTasks>>[number];
@@ -68,6 +70,8 @@ export function OfferTasksManager() {
   const saveTask = useServerFn(saveOfferTask);
   const removeTask = useServerFn(deleteOfferTask);
   const searchOffers = useServerFn(searchOffersForTasks);
+  const fetchPreviewMode = useServerFn(getOfferTaskPreviewMode);
+  const savePreviewMode = useServerFn(setOfferTaskPreviewMode);
 
   const [form, setForm] = useState<FormState | null>(null);
   const [pendingDelete, setPendingDelete] = useState<OfferTask | null>(null);
@@ -99,6 +103,20 @@ export function OfferTasksManager() {
       } 
     }),
     enabled: showOfferSearch,
+  });
+
+  const previewMode = useQuery({
+    queryKey: ["admin-offer-task-preview-mode"],
+    queryFn: () => fetchPreviewMode({}),
+  });
+  const togglePreview = useMutation({
+    mutationFn: (enabled: boolean) => savePreviewMode({ data: { enabled } }),
+    onSuccess: (res) => {
+      toast.success(res.enabled ? "Task preview mode ON" : "Task preview mode OFF");
+      void queryClient.invalidateQueries({ queryKey: ["admin-offer-task-preview-mode"] });
+      void queryClient.invalidateQueries({ queryKey: ["offer-tasks"] });
+    },
+    onError: (error: Error) => toast.error(error.message),
   });
 
   const invalidate = () => {
@@ -165,6 +183,20 @@ export function OfferTasksManager() {
 
   return (
     <div className="mt-3 space-y-3">
+      <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Task preview mode</p>
+          <p className="text-xs text-muted-foreground">
+            Sab country aur device ke tasks dikhao (sirf aapko). Jo task aapki country/device ka nahi, uska Start band rahega.
+          </p>
+        </div>
+        <Switch
+          checked={previewMode.data?.enabled === true}
+          disabled={previewMode.isLoading || togglePreview.isPending}
+          onCheckedChange={(checked) => togglePreview.mutate(checked)}
+          aria-label="Task preview mode"
+        />
+      </div>
       <div className="flex flex-wrap gap-2">
         <Button
           size="sm"

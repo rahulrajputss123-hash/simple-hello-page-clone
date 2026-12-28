@@ -37,6 +37,12 @@ export const getOfferTasks = createServerFn({ method: "POST" })
     const { getUserDeviceType } = await import("./profile.server");
     const userDevice = await getUserDeviceType(context.supabase, context.userId);
 
+    // Admin "Task preview mode" (server-checked admin role + the admin's own stored flag).
+    // Only the country/device filter is lifted; inactive tasks/offers stay hidden as always.
+    const { isOfferTaskPreviewActive } = await import("./offer-tasks/preview.server");
+    const { countryMatches, deviceMatches } = await import("./offer-tasks/targeting");
+    const previewActive = await isOfferTaskPreviewActive(context.supabase, context.userId);
+
     // Fetch all active offer tasks with network offer details
     const { data: tasks, error } = await db
       .from("offer_tasks")
@@ -124,6 +130,9 @@ export const getOfferTasks = createServerFn({ method: "POST" })
         const taskDevices = task.devices && task.devices.length > 0 
           ? task.devices 
           : (offer?.devices ? (Array.isArray(offer.devices) ? offer.devices : [offer.devices]) : []);
+
+        // Preview mode (admin only): show regardless of country/device
+        if (previewActive) return true;
 
         // Check geo restrictions (same fail-closed logic as survey tasks)
         const hasCountryRestriction = Array.isArray(taskCountries) && taskCountries.length > 0;
@@ -226,6 +235,11 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           slots_left: slotsLeft,
           max_slots: task.max_slots,
           network_offer_id: task.network_offer_id,
+          // Preview mode only: badge + Start gating. Always false/true for normal users.
+          preview: previewActive,
+          can_start: previewActive
+            ? countryMatches(countries, userCountry) && deviceMatches(devices, userDevice)
+            : true,
         };
       });
 

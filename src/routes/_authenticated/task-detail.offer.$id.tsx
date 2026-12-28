@@ -107,6 +107,11 @@ function OfferTaskDetailPage() {
           <Check className="size-3.5" />
           Auto Verified
         </span>
+        {task.preview && (
+          <span className="ml-2 inline-flex items-center rounded-full bg-amber-400/30 px-2.5 py-1 text-xs font-bold">
+            Preview
+          </span>
+        )}
         <h1 className="mt-3 text-xl leading-tight">{task.title}</h1>
         <p className="text-amount mt-2 text-3xl leading-none text-gold">{formatMoney(task.reward_amount)}</p>
         <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
@@ -167,12 +172,14 @@ function OfferTaskDetailPage() {
           size="lg"
           className="w-full"
           onClick={handleStart}
-          disabled={starting}
+          disabled={starting || task.can_start === false}
         >
-          {starting ? "Starting..." : "Start Offer"}
+          {starting ? "Starting..." : task.can_start === false ? "Preview only" : "Start Offer"}
         </Button>
         <p className="mt-3 text-center text-xs text-muted-foreground">
-          Your reward is credited automatically after you finish.
+          {task.can_start === false
+            ? "Preview mode: this task is not for your country or device, so it cannot be started."
+            : "Your reward is credited automatically after you finish."}
         </p>
       </div>
     </AppShell>
