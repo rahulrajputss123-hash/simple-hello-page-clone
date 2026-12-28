@@ -8,6 +8,18 @@ import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { withServerTiming } from "@/lib/server-timing-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { ttlCache } from "@/lib/ttl-cache.server";
+
+const getSurveyPricing = ttlCache(300_000, async () => {
+  const [{ data: exchangeRate }, { data: providers }] = await Promise.all([
+    supabaseAdmin.from("app_settings").select("value").eq("key", "exchange_rate").maybeSingle(),
+    supabaseAdmin
+      .from("sdk_offerwall_providers")
+      .select("slug, reward_multiplier")
+      .in("slug", ["cpxresearch", "theoremreach", "timewall", "rapidoreach"]),
+  ]);
+  return { exchangeRate, providers };
+});
 
 /**
  * Fetch surveys for home page display.
@@ -61,17 +73,8 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
       }
 
       // Get exchange rate and provider settings
-      const [{ data: exchangeRate }, { data: providers }] = await Promise.all([
-        supabaseAdmin
-          .from("app_settings")
-          .select("value")
-          .eq("key", "exchange_rate")
-          .maybeSingle(),
-        supabaseAdmin
-          .from("sdk_offerwall_providers")
-          .select("slug, reward_multiplier")
-          .in("slug", ["cpxresearch", "theoremreach", "timewall", "rapidoreach"]),
-      ]);
+      // Cached 5 min per instance (admin-edited, identical for every user).
+      const { exchangeRate, providers } = await getSurveyPricing();
 
       const rate = Number(exchangeRate?.value ?? 100);
       const multiplierBySlug = new Map(

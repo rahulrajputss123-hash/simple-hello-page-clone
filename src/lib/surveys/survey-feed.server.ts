@@ -8,6 +8,7 @@
 import { createHash, createHmac } from "crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { postalCodeForNetwork } from "./postal-code";
+import { ttlCache, ttlCacheByKey } from "../ttl-cache.server";
 
 /**
  * Expected "no inventory" outcomes from a survey network (not bugs): logged at warn level and
@@ -40,7 +41,11 @@ const isCountryNotEnabled = (status: number, body: string) =>
 /**
  * Check if surveys section and specific networks are enabled.
  */
-export async function getSurveySettings(): Promise<{
+export const getSurveySettings = ttlCache(30_000, loadSurveySettings);
+/** Drop the cached settings (called after the admin saves them, on this instance). */
+export const clearSurveySettingsCache = () => getSurveySettings.clear();
+
+async function loadSurveySettings(): Promise<{
   sectionEnabled: boolean;
   cpxEnabled: boolean;
   theoremreachEnabled: boolean;
@@ -445,6 +450,22 @@ async function fetchCPXSurveys(params: SurveyFeedParams): Promise<Survey[]> {
 }
 
 /**
+ * Provider config row (reward multiplier, enabled gate), cached 60 s per instance. Read on every survey
+ * fetch otherwise; admin edits show up everywhere within the TTL.
+ */
+const getSurveyProviderRow = ttlCacheByKey(60_000, async (slug: string) => {
+  const { data } = await supabaseAdmin
+    .from("sdk_offerwall_providers")
+    .select("app_id, enabled, status, reward_multiplier")
+    .eq("slug", slug)
+    .maybeSingle();
+  return data as { app_id: string | null; enabled: boolean | null; status: string | null; reward_multiplier: number | null } | null;
+});
+
+/** Test/admin hook: forget cached provider rows. */
+export const clearSurveyProviderRowCache = () => getSurveyProviderRow.clear();
+
+/**
  * Fetch RapidoReach surveys (Survey API).
  *
  * POST https://www.rapidoreach.com/getallsurveys-api   header X-RapidoReach-Api-Key (server only)
@@ -467,11 +488,7 @@ export async function fetchRapidoReachSurveys(params: SurveyFeedParams): Promise
   const city = params.city?.trim();
   if (!city) throw new SurveyNetworkUnavailable("City unknown");
 
-  const { data: provider } = await supabaseAdmin
-    .from("sdk_offerwall_providers")
-    .select("app_id, enabled, status, reward_multiplier")
-    .eq("slug", "rapidoreach")
-    .maybeSingle();
+  const provider = await getSurveyProviderRow("rapidoreach");
   const appId = provider?.app_id?.trim();
   if (!appId) throw new Error("RapidoReach app id is not configured");
   if (!provider?.enabled || provider.status === "disabled") {
@@ -655,11 +672,7 @@ async function fetchTheoremReachSurveys(params: SurveyFeedParams): Promise<Surve
   }
 
   // Get reward multiplier from provider settings
-  const { data: provider } = await supabaseAdmin
-    .from("sdk_offerwall_providers")
-    .select("reward_multiplier")
-    .eq("slug", "theoremreach")
-    .maybeSingle();
+  const provider = await getSurveyProviderRow("theoremreach");
 
   const rewardMultiplier = provider?.reward_multiplier ?? 0.8;
 

@@ -203,9 +203,9 @@ export function BannersManager() {
     }
     setUploading(true);
     try {
-      // Resize to max 1200px wide and convert to WebP at 82% quality
+      // Resize to max 800px wide and convert to WebP at 80% quality
       toast.info("Resizing and converting to WebP...");
-      const optimizedFile = await resizeAndConvertToWebP(file, 1200, 0.82);
+      const optimizedFile = await resizeAndConvertToWebP(file, 800, 0.8);
 
       const { uploadUrl, token, publicUrl } = await requestUpload({
         data: { filename: optimizedFile.name.slice(0, 120) },
@@ -451,6 +451,7 @@ export function BannersManager() {
                     src={form.imageUrl}
                     alt="Preview"
                     className="mt-2 max-h-32 w-full rounded-xl object-cover"
+                    loading="lazy"
                     decoding="async"
                   />
                 )}

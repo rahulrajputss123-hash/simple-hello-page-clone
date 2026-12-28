@@ -24,6 +24,7 @@ import {
   ProviderRateLimitedError,
   ProviderTimeoutError,
 } from "./provider-errors";
+import { OFFER_COMPARE_SELECT, availabilityNeedsWrite, planOfferWrites, stableHash } from "./refresh-diff";
 import { PROVIDER_API_LIMITS, createLocalLimiter, isRateLimitMessage } from "./provider-rate-limits";
 import {
   buildSnapshotDetailFields,
@@ -65,7 +66,7 @@ const ASSEMBLED_CACHE_TTL_MS = 60_000; // 60 seconds
 const _assembleInFlight = new Map<string, Promise<SnapshotOffer[]>>();
 
 // In-flight promise deduplication for refreshProviderCountry
-const _refreshInFlight = new Map<string, Promise<void>>();
+const _refreshInFlight = new Map<string, Promise<unknown>>();
 
 /**
  * Clear in-memory feed caches and expire every stored snapshot (stale copy keeps serving until
@@ -319,6 +320,25 @@ async function readCacheRow(providerId: string, country: string) {
  * - AdSwedMedia: countries[] field from API
  * - AdBlueMedia: NO country field in API - uses requested country as fallback assumption
  */
+type PreviousCacheList = { firstSync: boolean; hash: string };
+
+/**
+ * The stored cached list of one (provider, country), reduced to its hash. `firstSync` = no row yet, or a
+ * placeholder row created by claim_feed_refresh (last_synced_at at the epoch). The row is small (~3 KB avg).
+ */
+async function readPreviousCacheList(providerId: string, country: string): Promise<PreviousCacheList> {
+  const { data, error } = await supabaseAdmin
+    .from("offer_feed_cache")
+    .select("offers, last_synced_at")
+    .eq("provider_id", providerId)
+    .eq("country", country)
+    .maybeSingle();
+  if (error || !data) return { firstSync: true, hash: "" };
+  const syncedAt = data.last_synced_at ? new Date(data.last_synced_at).getTime() : 0;
+  if (!(syncedAt > 86_400_000)) return { firstSync: true, hash: "" };
+  return { firstSync: false, hash: stableHash(data.offers ?? []) };
+}
+
 /** (offer, country) pairs per availability RPC call; keeps each statement far below the 8 s timeout. */
 const AVAILABILITY_CHUNK = 2000;
 
@@ -493,6 +513,9 @@ async function refreshProviderCountry(
   const writeCpu = cpuMark();
 
   let cached: CachedOffer[] = [];
+  let offersUpserted = 0;
+  let fullTouch = false;
+  let previousCache: PreviousCacheList = { firstSync: true, hash: "" };
   const newImageCandidates: ImageConversionCandidate[] = [];
   if (limited.length) {
     const hasImageUrl = await offersHasImageUrl();
@@ -500,10 +523,12 @@ async function refreshProviderCountry(
     // plus a scan of EVERY offer of the provider, 1000 rows per page, for the manual flags).
     // Error -> throw, like the old manual-flags scan: never risk overwriting admin category/tags.
     if (metrics) metrics.dbRoundTrips += Math.ceil(limited.length / EXISTING_LOOKUP_CHUNK);
+    const hasSectionCols = await offersHasSectionColumns();
     const existing = await loadExistingOffers(
       provider.id,
       limited.map((o) => o.externalOfferId),
       hasImageUrl,
+      hasSectionCols,
     );
     const storedImages = new Map<string, string>();
     const manualFlags = new Map<string, { categoryManual: boolean; tagsManual: boolean; casinoManual: boolean }>();
@@ -550,17 +575,44 @@ async function refreshProviderCountry(
       if (flags?.casinoManual) delete row["is_casino"];
       return row;
     });
-    // Same upsert as before (same columns, onConflict provider_id,external_offer_id), in chunks
-    // of OFFERS_UPSERT_CHUNK. All feeds are capped at <= 1000 offers, so this is 1-2 calls.
-    const upserted: Array<{ id: string; external_offer_id: string | null; title: string; reward_amount: number | string; network_payout: number | string | null }> = [];
-    for (const part of chunk(rows, OFFERS_UPSERT_CHUNK)) {
+    // Only rows that changed (or all rows on the 6 h full touch) are written; unchanged rows reuse the
+    // ids we already read. Same upsert as before (same columns, onConflict provider_id,external_offer_id),
+    // in chunks of OFFERS_UPSERT_CHUNK.
+    const plan = planOfferWrites(
+      rows,
+      new Map([...existing].map(([externalId, row]) => [externalId, row.stored])),
+    );
+    offersUpserted = plan.toUpsert.length;
+    fullTouch = plan.fullTouch;
+    type UpsertedRow = { id: string; external_offer_id: string | null; title: string; reward_amount: number | string; network_payout: number | string | null };
+    const writtenByExternal = new Map<string, UpsertedRow>();
+    for (const part of chunk(plan.toUpsert, OFFERS_UPSERT_CHUNK)) {
       if (metrics) metrics.dbRoundTrips++;
       const { data, error } = await supabaseAdmin
         .from("offers")
         .upsert(part as never, { onConflict: "provider_id,external_offer_id" })
         .select("id, external_offer_id, title, reward_amount, network_payout");
       if (error) throw error;
-      upserted.push(...((data ?? []) as typeof upserted));
+      for (const r of (data ?? []) as UpsertedRow[]) if (r.external_offer_id) writtenByExternal.set(r.external_offer_id, r);
+    }
+    const upserted: UpsertedRow[] = [];
+    for (const row of rows) {
+      const externalId = String(row["external_offer_id"] ?? "");
+      const written = writtenByExternal.get(externalId);
+      if (written) {
+        upserted.push(written);
+        continue;
+      }
+      const stored = existing.get(externalId)?.stored;
+      if (stored && typeof stored["id"] === "string") {
+        upserted.push({
+          id: stored["id"],
+          external_offer_id: externalId,
+          title: String(stored["title"] ?? ""),
+          reward_amount: stored["reward_amount"] as number | string,
+          network_payout: (stored["network_payout"] ?? null) as number | string | null,
+        });
+      }
     }
     // New offers (not in the DB before this refresh) with a hot-linked image: converted at the end
     // of this refresh, cron only (metrics is only passed by the cron), bounded, never fatal.
@@ -584,38 +636,65 @@ async function refreshProviderCountry(
       networkPayout: r.network_payout == null ? null : Number(r.network_payout),
     }));
 
-    // Update offer_country_availability table with per-offer country data
-    await updateOfferCountryAvailability(
-      provider.id,
-      provider.slug,
-      country,
-      limited, // Pass normalized offers with countries field populated by adapters
-      upserted, // Pass DB offers for id mapping
-      metrics,
-    );
+    // Previous cache row (small JSON): decides whether the feed list changed.
+    previousCache = await readPreviousCacheList(provider.id, country);
+    const listChangedForAvailability = stableHash(cached) !== previousCache.hash;
+    // Availability is rewritten only when something that feeds it may have changed (see
+    // availabilityNeedsWrite); otherwise the RPC request is skipped completely.
+    if (
+      availabilityNeedsWrite({
+        firstSync: previousCache.firstSync,
+        fullTouch,
+        upsertedCount: offersUpserted,
+        listChanged: listChangedForAvailability,
+      })
+    ) {
+      await updateOfferCountryAvailability(
+        provider.id,
+        provider.slug,
+        country,
+        limited, // Pass normalized offers with countries field populated by adapters
+        upserted, // Pass DB offers for id mapping
+        metrics,
+      );
+    }
   } else {
     // No offers in feed - clean up availability table for this provider+country
-    await updateOfferCountryAvailability(provider.id, provider.slug, country, [], [], metrics);
+    previousCache = await readPreviousCacheList(provider.id, country);
+    if (previousCache.firstSync || previousCache.hash !== stableHash([])) {
+      await updateOfferCountryAvailability(provider.id, provider.slug, country, [], [], metrics);
+    }
   }
 
   const expiresAt = new Date(
     Date.now() + Math.max(1, settings.refreshIntervalHours) * 60 * 60 * 1000,
   ).toISOString();
 
-  const { error: cacheError } = await supabaseAdmin.from("offer_feed_cache").upsert(
-    {
-      provider_id: provider.id,
-      country,
-      offers: cached as never,
-      offer_count: cached.length,
-      last_synced_at: seenAt,
-      expires_at: expiresAt,
-      sync_error: null,
-      consecutive_failures: 0,
-      lock_until: null,
-    } as never,
-    { onConflict: "provider_id,country" },
-  );
+  // Same list as the stored one: only the timestamps/state change (small UPDATE); the JSON is not rewritten.
+  const sameList = !previousCache.firstSync && stableHash(cached) === previousCache.hash;
+  const cacheState = {
+    last_synced_at: seenAt,
+    expires_at: expiresAt,
+    sync_error: null,
+    consecutive_failures: 0,
+    lock_until: null,
+  };
+  const { error: cacheError } = sameList
+    ? await supabaseAdmin
+        .from("offer_feed_cache")
+        .update(cacheState as never)
+        .eq("provider_id", provider.id)
+        .eq("country", country)
+    : await supabaseAdmin.from("offer_feed_cache").upsert(
+        {
+          provider_id: provider.id,
+          country,
+          offers: cached as never,
+          offer_count: cached.length,
+          ...cacheState,
+        } as never,
+        { onConflict: "provider_id,country" },
+      );
   if (cacheError) throw cacheError;
   if (metrics) {
     metrics.dbRoundTrips++;
@@ -651,16 +730,8 @@ async function refreshProviderCountry(
   })();
 
   _refreshInFlight.set(dedupeKey, refreshPromise);
-  await refreshPromise;
-  
-  // Fetch result from DB
-  const { data } = await supabaseAdmin
-    .from("offer_feed_cache")
-    .select("offers")
-    .eq("provider_id", provider.id)
-    .eq("country", country)
-    .maybeSingle();
-  return ((data?.offers as CachedOffer[]) ?? []);
+  // The refresh already returns the list it wrote: no second SELECT of the cache row.
+  return await refreshPromise;
 }
 
 // Refresh claim settings (see claim_feed_refresh in migration 20270915000000_feed_refresh_lock).
@@ -683,7 +754,14 @@ const OFFERS_UPSERT_CHUNK = 500;
 /** External ids per existing-offers lookup query (kept well under URL limits). */
 const EXISTING_LOOKUP_CHUNK = 250;
 
-type ExistingOfferRow = { imageUrl: string | null; categoryManual: boolean; tagsManual: boolean; casinoManual: boolean };
+type ExistingOfferRow = {
+  imageUrl: string | null;
+  categoryManual: boolean;
+  tagsManual: boolean;
+  casinoManual: boolean;
+  /** Stored columns used by planOfferWrites (id, last_seen_at, compared fields). */
+  stored: Record<string, unknown>;
+};
 
 /**
  * Existing offers of this provider for exactly `externalIds` (image_url + manual flags), keyed by
@@ -694,13 +772,20 @@ async function loadExistingOffers(
   providerId: string,
   externalIds: string[],
   hasImageUrl: boolean,
+  hasSectionCols = true,
 ): Promise<Map<string, ExistingOfferRow>> {
   const found = new Map<string, ExistingOfferRow>();
   const unique = [...new Set(externalIds.filter(Boolean))];
   for (const part of chunk(unique, EXISTING_LOOKUP_CHUNK)) {
     const { data, error } = await supabaseAdmin
       .from("offers")
-      .select("external_offer_id, category_manual, tags_manual, casino_manual" + (hasImageUrl ? ", image_url" : ""))
+      // One select gives both the admin-lock flags and the columns planOfferWrites compares (no extra request).
+      .select(
+        "external_offer_id, category_manual, tags_manual, casino_manual, " +
+          OFFER_COMPARE_SELECT.split(", ")
+            .filter((c) => (hasImageUrl || c !== "image_url") && (hasSectionCols || (c !== "is_multi_step" && c !== "is_casino")))
+            .join(", "),
+      )
       .eq("provider_id", providerId)
       .in("external_offer_id", part);
     if (error) throw error;
@@ -713,6 +798,7 @@ async function loadExistingOffers(
         categoryManual: Boolean(raw["category_manual"]),
         tagsManual: Boolean(raw["tags_manual"]),
         casinoManual: Boolean(raw["casino_manual"]),
+        stored: raw,
       });
     }
   }
@@ -949,6 +1035,7 @@ function scheduleBackgroundRefresh(
 ) {
   waitUntil(
     (async () => {
+      if (provider.enabled === false) return; // never claim/refresh a disabled provider
       if (!(await claimFeedRefresh(provider.id, country))) return;
       const result = await runClaimedRefresh(provider, country, settings, ip);
       if (!result.ok) logRefreshFailure(provider, country, result);
@@ -1948,7 +2035,11 @@ export async function refreshAllFeedsImpl(
   if (!providers.length) return finish();
 
   const [{ data: cacheRows }, topCountries] = await Promise.all([
-    supabaseAdmin.from("offer_feed_cache").select("country, provider_id, expires_at, consecutive_failures"),
+    // ONE read of every cache row, including the claim state (lock + cooldown), so rows that
+    // claim_feed_refresh would reject are skipped here without calling the RPC.
+    supabaseAdmin
+      .from("offer_feed_cache")
+      .select("country, provider_id, expires_at, consecutive_failures, last_attempt_at, lock_until"),
     topUserCountries(),
   ]);
 
@@ -1958,9 +2049,13 @@ export async function refreshAllFeedsImpl(
   // Providers with any row that failed last time (consecutive_failures > 0) are refreshed LAST,
   // so healthy providers always finish inside the budget.
   const providersFailedLastRun = new Set<string>();
+  const claimBlockedKeys = new Set<string>();
   for (const row of cacheRows ?? []) {
     const c = normalizeCountry(row.country);
     if (c) expiresByKey.set(`${row.provider_id}:${c}`, new Date(row.expires_at).getTime());
+    if (c && claimWouldFail(row as unknown as Parameters<typeof claimWouldFail>[0])) {
+      claimBlockedKeys.add(`${row.provider_id}:${c}`);
+    }
     if (Number((row as { consecutive_failures?: number | null }).consecutive_failures ?? 0) > 0) {
       providersFailedLastRun.add(row.provider_id);
     }
@@ -1976,8 +2071,14 @@ export async function refreshAllFeedsImpl(
   const queued = new Set<string>();
   const enqueue = (provider: OfferProvider, country: string) => {
     const key = `${provider.id}:${country}`;
+    if (provider.enabled === false) return; // disabled providers are never refreshed or claimed
     if (queued.has(key) || !needsRefresh(provider.id, country)) return;
     queued.add(key);
+    // Locked by another instance or still in (backed-off) cooldown: the claim RPC would say no.
+    if (claimBlockedKeys.has(key)) {
+      summary.skippedLocked++;
+      return;
+    }
     tasks.push({ provider, country });
   };
 

@@ -2815,7 +2815,15 @@ export async function checkMaintenanceStatusImpl(ctx: RequestContext) {
 }
 
 // Check if ads are enabled globally
+let _adsEnabledCache: { value: boolean; expires: number } | null = null;
 export async function areAdsEnabledImpl(): Promise<boolean> {
+  // Cached 60 s per instance (global flag, read on many requests).
+  if (_adsEnabledCache && _adsEnabledCache.expires > Date.now()) return _adsEnabledCache.value;
+  const value = await loadAdsEnabled();
+  _adsEnabledCache = { value, expires: Date.now() + 60_000 };
+  return value;
+}
+async function loadAdsEnabled(): Promise<boolean> {
   try {
     const { data } = await supabaseAdmin
       .from("app_settings")

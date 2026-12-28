@@ -181,6 +181,8 @@ function ReviewsPage() {
                               key={idx}
                               src={url}
                               alt={`Proof ${idx + 1}`}
+                              loading="lazy"
+                              decoding="async"
                               className="rounded-xl border border-border object-contain max-h-48 w-full bg-background-alt"
                             />
                           ))}
