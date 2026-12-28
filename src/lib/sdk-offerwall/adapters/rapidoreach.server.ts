@@ -75,6 +75,57 @@ export const rapidoreachSdkAdapter: SdkOfferwallAdapter = {
     return offerOk && txnOk;
   },
 
+  // Safe diagnosis for the rejection log: which check failed. Names/booleans/lengths only, never values.
+  diagnoseFailure: (provider, input) => {
+    const params = input.params ?? {};
+    const allow = provider.postback_ip_allowlist ?? [];
+    const txId = field(params, "transactionId");
+    const appKey = process.env["RAPIDOREACH_APP_KEY"] ?? "";
+    const appSecret = process.env["RAPIDOREACH_APP_SECRET"] ?? "";
+    const offerHash = field(params, "offerHash");
+    const txnHash = field(params, "txnHash");
+    const stripped = txId.replace(/^TEST-/i, "");
+    const prefixed = /^TEST-/i.test(txId) ? txId : `TEST-${txId}`;
+    const ipOk = allow.length > 0 && !!input.sourceIp && allow.includes(input.sourceIp);
+    const tokenOk = tokenEquals(process.env["RAPIDOREACH_CALLBACK_TOKEN"] ?? "", params["token"] ?? "");
+    const hashesChecked = !!txId && !!appKey && !!appSecret;
+    const check = (id: string, secret: string, got: string) => hashesChecked && !!got && secureEquals(md5Hex(id + secret), got);
+    let failedCheck = "none";
+    if (!ipOk) failedCheck = "ip";
+    else if (!tokenOk) failedCheck = "token";
+    else if (!txId) failedCheck = "transactionId_missing";
+    else if (!appKey || !appSecret) failedCheck = "env_missing";
+    else if (!check(txId, appKey, offerHash) && !check(txId, appSecret, txnHash)) failedCheck = "offerHash+txnHash";
+    else if (!check(txId, appKey, offerHash)) failedCheck = "offerHash";
+    else if (!check(txId, appSecret, txnHash)) failedCheck = "txnHash";
+    return {
+      failedCheck,
+      ipOk,
+      tokenPresent: !!params["token"],
+      tokenOk,
+      envPresent: { appKey: !!appKey, appSecret: !!appSecret, callbackToken: !!process.env["RAPIDOREACH_CALLBACK_TOKEN"] },
+      offerHashPresent: !!offerHash,
+      offerHashLen: offerHash.length,
+      txnHashPresent: !!txnHash,
+      txnHashLen: txnHash.length,
+      transactionIdHasTestPrefix: /^TEST-/i.test(txId),
+      testFlag: field(params, "test") === "1",
+      paramKeys: Object.keys(params).sort(),
+      // Would the hash match if it had been computed on the id WITH / WITHOUT the TEST- prefix?
+      // Diagnostic only: verifyPostback is unchanged and still hashes the transactionId exactly as received.
+      offerHashMatchesAs: {
+        received: check(txId, appKey, offerHash),
+        withTestPrefix: check(prefixed, appKey, offerHash),
+        withoutTestPrefix: check(stripped, appKey, offerHash),
+      },
+      txnHashMatchesAs: {
+        received: check(txId, appSecret, txnHash),
+        withTestPrefix: check(prefixed, appSecret, txnHash),
+        withoutTestPrefix: check(stripped, appSecret, txnHash),
+      },
+    };
+  },
+
   parsePostback: (_provider, payload) => {
     const txId = field(payload, "transactionId");
     const userRef = field(payload, "endUserId");

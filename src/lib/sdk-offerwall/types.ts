@@ -153,6 +153,14 @@ export type SdkOfferwallAdapter = {
    * the params that get stored in sdk_offerwall_conversions.raw_payload and automation_logs.
    */
   sensitiveParams?: string[];
+  /**
+   * Optional, called only after verifyPostback failed (strictAuth adapters). Returns a SAFE summary of
+   * which check failed (names, booleans, lengths). It must never contain secrets or hash values.
+   */
+  diagnoseFailure?: (
+    provider: SdkOfferwallProvider,
+    input: { sourceIp: string | null; params?: Record<string, string> },
+  ) => JsonObject;
   /** Verify signature / caller authenticity for a postback. */
   verifyPostback?: (
     provider: SdkOfferwallProvider,

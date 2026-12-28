@@ -1897,6 +1897,17 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
       };
 
   const currencyAmount = Number.isFinite(parsed.currencyAmount) ? parsed.currencyAmount : 0;
+  // Safe failure summary (no secrets/hash values), computed BEFORE the params are redacted.
+  const authDiagnosis =
+    !auth.ok && adapter?.diagnoseFailure
+      ? (() => {
+          try {
+            return adapter.diagnoseFailure!(provider, { sourceIp: req.sourceIp, params: req.params });
+          } catch {
+            return null;
+          }
+        })()
+      : null;
   // Secrets (callback token, hashes) were used above for verification; never store or log them.
   if (adapter?.sensitiveParams?.length) {
     req = { ...req, params: redactParams(req.params, adapter.sensitiveParams) };
@@ -1910,7 +1921,7 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
       source: provider.slug,
       providerId: provider.id,
       message: `Postback rejected: ${auth.reason ?? "unauthorized"}`,
-      context: { sourceIp: req.sourceIp },
+      context: { sourceIp: req.sourceIp, ...(authDiagnosis ? { diagnosis: authDiagnosis } : {}) },
     });
     return { ok: false, status: "rejected", reason: auth.reason ?? "unauthorized" };
   }
