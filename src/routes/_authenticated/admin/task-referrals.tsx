@@ -1,4 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { AppShell } from "@/components/AppShell";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -143,7 +144,11 @@ function TaskReferralsAdmin() {
   const filteredConfigs = configs || [];
 
   return (
+    <AppShell subtitle="Admin">
     <div className="container max-w-6xl py-6 space-y-8">
+      <Link to="/admin" className="text-sm text-muted-foreground underline">
+        ← Back to admin
+      </Link>
       {/* Header */}
       <div>
         <h1 className="text-3xl font-bold flex items-center gap-3">
@@ -576,6 +581,7 @@ function TaskReferralsAdmin() {
         )}
       </div>
     </div>
+    </AppShell>
   );
 }
 

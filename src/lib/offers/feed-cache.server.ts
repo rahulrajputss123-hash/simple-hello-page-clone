@@ -18,7 +18,13 @@ import {
   type FeedSettings,
 } from "./feed-settings.server";
 import { normalizeCountry } from "./geo.server";
-import { isProviderAuthFailure, ProviderCircuitOpenError, ProviderTimeoutError } from "./provider-errors";
+import {
+  isProviderAuthFailure,
+  ProviderCircuitOpenError,
+  ProviderRateLimitedError,
+  ProviderTimeoutError,
+} from "./provider-errors";
+import { PROVIDER_API_LIMITS, createLocalLimiter, isRateLimitMessage } from "./provider-rate-limits";
 import {
   buildSnapshotDetailFields,
   extractDifficulty,
@@ -313,6 +319,9 @@ async function readCacheRow(providerId: string, country: string) {
  * - AdSwedMedia: countries[] field from API
  * - AdBlueMedia: NO country field in API - uses requested country as fallback assumption
  */
+/** (offer, country) pairs per availability RPC call; keeps each statement far below the 8 s timeout. */
+const AVAILABILITY_CHUNK = 2000;
+
 async function updateOfferCountryAvailability(
   providerId: string,
   providerSlug: string,
@@ -363,17 +372,29 @@ async function updateOfferCountryAvailability(
   // migration 20270921000000). An empty refresh (no offers) clears the provider+country rows,
   // like before. Retried with backoff; a failure is logged and never aborts the refresh
   // (availability is supplementary data), and nothing is half-written.
-  const ok = await withDbRetry("availability upsert", () =>
-    (supabaseAdmin as any).rpc("upsert_offer_country_availability", {
-      p_provider_id: providerId,
-      p_country: requestedCountry,
-      p_offer_ids: offerIds,
-      p_countries: countries,
-      p_keep_offer_ids: upsertedDbOffers.map((o) => o.id),
-      p_seen_at: new Date().toISOString(),
-    }),
-  );
-  if (metrics) metrics.dbRoundTrips++;
+  // The pairs go in chunks (AVAILABILITY_CHUNK): one statement over every pair of a multi-country feed
+  // ran into the 8 s statement_timeout. Every chunk passes the FULL keep list, so the cleanup inside
+  // the RPC only ever removes rows of offers that are no longer in the feed, whichever chunk runs it.
+  // That makes it safe with the old and the new SQL function (no dependency on deploy order) and a
+  // failed chunk can never delete anything that is still listed. No pairs = one call that clears.
+  const seenAt = new Date().toISOString();
+  const keepIds = upsertedDbOffers.map((o) => o.id);
+  let ok = true;
+  const starts = offerIds.length === 0 ? [0] : Array.from({ length: Math.ceil(offerIds.length / AVAILABILITY_CHUNK) }, (_, k) => k * AVAILABILITY_CHUNK);
+  for (const start of starts) {
+    if (!ok) break;
+    ok = await withDbRetry("availability upsert", () =>
+      (supabaseAdmin as any).rpc("upsert_offer_country_availability", {
+        p_provider_id: providerId,
+        p_country: requestedCountry,
+        p_offer_ids: offerIds.slice(start, start + AVAILABILITY_CHUNK),
+        p_countries: countries.slice(start, start + AVAILABILITY_CHUNK),
+        p_keep_offer_ids: keepIds,
+        p_seen_at: seenAt,
+      }),
+    );
+    if (metrics) metrics.dbRoundTrips++;
+  }
   if (!ok) {
     console.warn(`[feed-cache] availability update failed for ${providerSlug} ${requestedCountry}; previous rows kept`);
   }
@@ -453,6 +474,10 @@ async function refreshProviderCountry(
   // use it; AdBlueMedia's feed endpoint has no country param, so its request stays unchanged).
   // Adapters do not accept an AbortSignal, so the timeout is a Promise.race: on timeout we throw
   // before any DB write, and the late adapter result (if any) is discarded.
+  // Providers with a published request limit: reserve a call slot from the SHARED limiter first.
+  // No slot -> nothing is sent; the caller defers this refresh and the cached feed stays in use.
+  await reserveProviderCallOrThrow(provider.slug);
+
   const fetchCpu = cpuMark();
   const fetchPromise = adapter.fetchOffers(provider, {
     country,
@@ -761,6 +786,52 @@ async function claimFeedRefresh(providerId: string, country: string): Promise<bo
   return data === true;
 }
 
+const localProviderLimiter = createLocalLimiter();
+
+/**
+ * Reserve one request slot for a rate-limited provider (no-op for the others). Uses the shared
+ * reserve_provider_api_call RPC; if that RPC is unavailable, falls back to a stricter per-instance
+ * window instead of failing open.
+ */
+async function reserveProviderCallOrThrow(slug: string): Promise<void> {
+  const limit = PROVIDER_API_LIMITS[slug];
+  if (!limit) return;
+  let wait: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabaseAdmin as any).rpc("reserve_provider_api_call", {
+    p_slug: slug,
+    p_max: limit.max,
+    p_window_seconds: limit.windowSeconds,
+  });
+  if (error || typeof data !== "number") {
+    console.warn(`[feed-cache] reserve_provider_api_call unavailable for ${slug}, using local limiter:`, error?.message);
+    wait = localProviderLimiter(slug, limit);
+  } else {
+    wait = data;
+  }
+  if (wait > 0) throw new ProviderRateLimitedError(slug, wait);
+}
+
+/** Put a claimed refresh back in the queue: lock released, claimable again after `retryAfterSeconds`. No failure counted. */
+async function deferFeedRefresh(providerId: string, country: string, retryAfterSeconds: number) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { error } = await (supabaseAdmin as any).rpc("defer_feed_refresh", {
+    p_provider_id: providerId,
+    p_country: country,
+    p_retry_after_seconds: Math.max(1, Math.ceil(retryAfterSeconds)),
+    p_cooldown_seconds: REFRESH_COOLDOWN_SECONDS,
+  });
+  if (error) {
+    console.error("[feed-cache] defer_feed_refresh failed:", error.message);
+    // Fallback: at least release the lock.
+    await supabaseAdmin
+      .from("offer_feed_cache")
+      .update({ lock_until: null } as never)
+      .eq("provider_id", providerId)
+      .eq("country", country);
+  }
+}
+
 /** Record a failed refresh: bump consecutive_failures, store the error, release the lock. Offers are kept. */
 async function recordRefreshFailure(providerId: string, country: string, message: string) {
   const { data } = await supabaseAdmin
@@ -808,7 +879,7 @@ async function backoffWholeProvider(providerId: string, message: string) {
  */
 type ClaimedRefreshResult =
   | { ok: true; count: number }
-  | { ok: false; message: string; expected: boolean; silent?: boolean };
+  | { ok: false; message: string; expected: boolean; silent?: boolean; rateLimited?: boolean; retryAfterSeconds?: number };
 
 /**
  * Run a refresh the caller has ALREADY claimed via claimFeedRefresh. Success resets the
@@ -836,6 +907,16 @@ async function runClaimedRefresh(
     if (err instanceof ProviderCircuitOpenError) {
       // This instance already logged the auth error and backed off the provider.
       return { ok: false, message, expected: true, silent: true };
+    }
+    // Request limit used up (our shared limiter, or the provider's own 429): defer, never a failure,
+    // so no exponential backoff and no breaker. The cached feed keeps being served meanwhile.
+    if (err instanceof ProviderRateLimitedError || isRateLimitMessage(message)) {
+      const retryAfter =
+        err instanceof ProviderRateLimitedError
+          ? err.retryAfterSeconds
+          : (PROVIDER_API_LIMITS[provider.slug]?.on429RetrySeconds ?? 300);
+      await deferFeedRefresh(provider.id, country, retryAfter);
+      return { ok: false, message, expected: true, rateLimited: true, retryAfterSeconds: retryAfter };
     }
     if (isProviderAuthFailure(err)) {
       await backoffWholeProvider(provider.id, message);
@@ -1755,6 +1836,8 @@ export type FeedRefreshSummary = {
   skippedBreaker: number;
   /** Providers whose breaker tripped in this run. */
   breakerTripped: string[];
+  /** Tasks deferred because the provider's request limit was used up (re-queued, not errors). */
+  skippedRateLimited: number;
 };
 
 /** Image backfill per cron run: max images, and the start-budget it needs to begin. */
@@ -1826,6 +1909,7 @@ export async function refreshAllFeedsImpl(
     imagesCpuMs: 0,
     skippedBreaker: 0,
     breakerTripped: [],
+    skippedRateLimited: 0,
   };
   const totalCpu = cpuMark();
   const metrics: RefreshMetrics = {
@@ -1853,7 +1937,7 @@ export async function refreshAllFeedsImpl(
     console.log(
       `[refreshAllFeedsImpl] run: processed=${summary.processed} refreshed=${summary.refreshed.length} ` +
         `errors=${summary.errors.length} skippedLocked=${summary.skippedLocked} skippedBudget=${summary.skippedBudget} ` +
-        `skippedBreaker=${summary.skippedBreaker} breaker=[${summary.breakerTripped.join(",")}] ` +
+        `skippedBreaker=${summary.skippedBreaker} skippedRateLimited=${summary.skippedRateLimited} breaker=[${summary.breakerTripped.join(",")}] ` +
         `snapshots=${summary.snapshotsBuilt} durationMs=${summary.durationMs} dbRoundTrips=${summary.dbRoundTrips} ` +
         `cpuMs total=${summary.cpu.totalMs} fetchParse=${summary.cpu.fetchParseMs} dbWrites=${summary.cpu.dbWritesMs} ` +
         `snapshots=${summary.cpu.snapshotsMs} images converted=${summary.imagesConverted} ` +
@@ -1927,6 +2011,8 @@ export async function refreshAllFeedsImpl(
 
   // Per-run breaker: provider id -> timeout/network failures in THIS run.
   const runFailures = new Map<string, number>();
+  // Provider id -> epoch ms until which this run does not try it again (request limit used up).
+  const rateLimitedUntil = new Map<string, number>();
 
   // GemiAd allows 5 requests/min: space its requests 12 s apart (shared across workers).
   const gemiAdDelay = 12_000;
@@ -1945,6 +2031,11 @@ export async function refreshAllFeedsImpl(
 
       if ((runFailures.get(provider.id) ?? 0) >= CRON_PROVIDER_BREAKER_FAILURES) {
         summary.skippedBreaker++;
+        continue;
+      }
+
+      if ((rateLimitedUntil.get(provider.id) ?? 0) > Date.now()) {
+        summary.skippedRateLimited++;
         continue;
       }
 
@@ -1976,6 +2067,13 @@ export async function refreshAllFeedsImpl(
         metrics,
         CRON_PROVIDER_FETCH_TIMEOUT_MS,
       );
+      if (!result.ok && result.rateLimited) {
+        // Deferred, not an error: skip this provider's remaining rows for the rest of the window.
+        rateLimitedUntil.set(provider.id, Date.now() + (result.retryAfterSeconds ?? 60) * 1000);
+        summary.skippedRateLimited++;
+        console.warn(`[refreshAllFeedsImpl] ${provider.slug} ${country} deferred: request limit reached (retry in ~${result.retryAfterSeconds}s)`);
+        continue;
+      }
       if (!result.ok) logRefreshFailure(provider, country, result);
       if (!result.ok && isTimeoutOrNetworkFailure(result.message)) {
         const n = (runFailures.get(provider.id) ?? 0) + 1;

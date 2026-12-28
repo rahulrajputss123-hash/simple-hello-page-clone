@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useState, useMemo, useEffect } from "react";
 import { toast } from "sonner";
@@ -100,7 +100,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
       },
     ],
   }),
-  component: AdminPage,
+  component: AdminRoute,
 });
 
 /**
@@ -148,6 +148,27 @@ type TabKey =
   | "staff";
 
 type SectionKey = "operations" | "content" | "integrations" | "marketplace";
+
+/**
+ * /admin is a parent route (admin/analytics.tsx, admin/task-referrals.tsx are its children).
+ * Without an <Outlet/> those child pages never render and /admin/... shows the admin panel instead.
+ * Child pages render alone; /admin itself renders the panel.
+ */
+function AdminRoute() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const { roles } = useAuth();
+  const isChildPage = pathname !== "/admin" && pathname !== "/admin/";
+  if (!isChildPage) return <AdminPage />;
+  // Task Referrals is admin-only (the server functions also require the admin role).
+  if (pathname.startsWith("/admin/task-referrals") && !roles.includes("admin")) {
+    return (
+      <AppShell subtitle="Admin">
+        <p className="mt-8 text-center text-sm text-muted-foreground">You don't have access to this page.</p>
+      </AppShell>
+    );
+  }
+  return <Outlet />;
+}
 
 function AdminPage() {
   const { isAdmin, roles } = useAuth();
@@ -736,6 +757,15 @@ function AdminPage() {
           </Button>
         ))}
       </div>
+
+      {/* Admin-only pages (separate routes) */}
+      {roles.includes("admin") && (
+        <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+          <Button asChild size="sm" variant="outline" data-testid="admin-link-task-referrals">
+            <Link to="/admin/task-referrals">Task Referrals</Link>
+          </Button>
+        </div>
+      )}
 
       {/* Sub-tabs for current section */}
       <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
