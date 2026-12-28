@@ -73,6 +73,8 @@ type DisplayCampaign = {
   slotsLeft: number | null;
   category: string;
   countries: string[];
+  /** Admin preview mode only */
+  preview?: boolean;
 };
 
 function mapCampaignToDisplay(c: any): DisplayCampaign {
@@ -148,6 +150,11 @@ const TaskCard = memo(function TaskCard({ campaign }: TaskCardProps) {
               <VerificationIcon className="size-3" />
               {campaign.verification === "auto" ? "Auto Verified" : "Proof Required"}
             </span>
+            {campaign.preview && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-1 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                Preview
+              </span>
+            )}
             {campaign.featured && (
               <span className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2 py-1 text-[10px] font-bold text-white">
                 <Star className="size-3 fill-current" /> Featured
@@ -344,6 +351,10 @@ type OfferTaskCardProps = {
     provider_slug: string | null;
     provider_name: string | null;
     payout_mode: string | null;
+    countries?: string[];
+    devices?: string[];
+    preview?: boolean;
+    can_start?: boolean;
   };
 };
 
@@ -359,6 +370,11 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
             <ShieldCheck className="size-3" />
             Auto Offer
           </span>
+          {task.preview && (
+            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-amber-500/20 px-2 py-1 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+              Preview
+            </span>
+          )}
         </div>
         <div className="shrink-0 text-right whitespace-nowrap">
           <p className="text-amount text-xl leading-none text-gold-dark">
@@ -373,9 +389,21 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
           {toPlainText(task.description) || "Complete this network offer for a fixed reward. No proof required."}
         </p>
       </div>
+      {task.preview && (
+        <p className="mt-2 text-[11px] text-muted-foreground" data-testid={`offer-task-targeting-${task.id}`}>
+          Target: {task.countries && task.countries.length > 0 ? task.countries.join(", ") : "All countries"}
+          {" · "}
+          {task.devices && task.devices.length > 0 ? task.devices.join(", ") : "All devices"}
+        </p>
+      )}
       <div className="mt-4">
-        <Button className="w-full" variant="default" disabled={starting} onClick={handleStart}>
-          {starting ? "Starting..." : "Start Offer"}
+        <Button
+          className="w-full"
+          variant="default"
+          disabled={starting || task.can_start === false}
+          onClick={handleStart}
+        >
+          {starting ? "Starting..." : task.can_start === false ? "Preview only" : "Start Offer"}
         </Button>
       </div>
     </div>
@@ -546,6 +574,7 @@ function MicrotasksPage() {
           slotsLeft: t.slots_left,
           category: "Network Offer",
           countries,
+          preview: t.preview === true,
         };
       });
   }, [offerTasks.data]);

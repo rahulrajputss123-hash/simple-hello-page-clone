@@ -15,6 +15,8 @@ export type StartableOfferTask = {
   click_url: string | null;
   external_offer_id: string | null;
   provider_slug: string | null;
+  /** false = admin preview of a task that is not for the admin's country/device. */
+  can_start?: boolean;
 };
 
 /**
@@ -32,6 +34,11 @@ export function useStartOfferTask() {
 
   const start = useCallback(
     async (task: StartableOfferTask) => {
+      // Preview-only task: no click, no claim, nothing sent to the server (the server also rejects it).
+      if (task.can_start === false) {
+        toast.error("Preview only: this task is not for your country or device");
+        return;
+      }
       setStarting(true);
       try {
         const validation = await validateEligibility({ data: { taskId: task.id } });

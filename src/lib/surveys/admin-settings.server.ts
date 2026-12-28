@@ -27,7 +27,10 @@ export type SurveyAdminSettings = z.infer<typeof surveySettingsSchema>;
 export const getSurveyAdminSettings = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(
-    withServerTiming("getSurveyAdminSettings", async () => {
+    withServerTiming("getSurveyAdminSettings", async ({ context }) => {
+      const { assertAdmin } = await import("../coinquest.server");
+      await assertAdmin(context.supabase, context.userId);
+
       // Fetch settings from app_settings table
       const { data } = await supabaseAdmin
         .from("app_settings")
@@ -101,7 +104,10 @@ export const updateSurveyAdminSettings = createServerFn({ method: "POST" })
     }
   })
   .handler(
-    withServerTiming("updateSurveyAdminSettings", async ({ data }) => {
+    withServerTiming("updateSurveyAdminSettings", async ({ data, context }) => {
+      const { assertAdmin } = await import("../coinquest.server");
+      await assertAdmin(context.supabase, context.userId);
+
       console.log("Updating survey settings with data:", data);
       
       // Upsert each setting

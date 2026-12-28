@@ -37,13 +37,6 @@ function exportedNames(file: string): Set<string> {
   return names;
 }
 
-// Known, pre-existing mismatches that still need a separate fix (marketplace admin settings imports a
-// module that does not export these names). Remove entries as they are fixed; new ones fail the test.
-const KNOWN_BROKEN = new Set([
-  "src/lib/marketplace.functions.ts|getMarketplaceSettingsImpl",
-  "src/lib/marketplace.functions.ts|updateMarketplaceSettingsImpl",
-]);
-
 describe("dynamic server imports", () => {
   const problems: string[] = [];
   for (const file of walk(ROOT)) {
@@ -55,8 +48,7 @@ describe("dynamic server imports", () => {
       for (const raw of m[1]!.split(",")) {
         const name = raw.trim().split(":")[0]!.trim();
         if (name && !exported.has(name) && !/export\s+\*\s+from/.test(readFileSync(target, "utf8"))) {
-          const rel = file.replace(ROOT, "src");
-          if (!KNOWN_BROKEN.has(`${rel}|${name}`)) problems.push(`${rel}: "${name}" is not exported by ${m[2]}`);
+          problems.push(`${file.replace(ROOT, "src")}: "${name}" is not exported by ${m[2]}`);
         }
       }
     }

@@ -5,6 +5,7 @@
 
 import { createServerFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 
 export interface MarketplaceSettings {
@@ -138,8 +139,13 @@ export const updateMarketplaceSettingsImpl = async (
 };
 
 export const updateMarketplaceSettings = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator(updateMarketplaceSettingsInput)
-  .handler(({ data }) => updateMarketplaceSettingsImpl(data));
+  .handler(async ({ data, context }) => {
+    const { assertAdmin } = await import("../coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    return updateMarketplaceSettingsImpl(data);
+  });
 
 /**
  * Update referral settings
@@ -169,5 +175,10 @@ export const updateReferralSettingsImpl = async (
 };
 
 export const updateReferralSettings = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .validator(updateReferralSettingsInput)
-  .handler(({ data }) => updateReferralSettingsImpl(data));
+  .handler(async ({ data, context }) => {
+    const { assertAdmin } = await import("../coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    return updateReferralSettingsImpl(data);
+  });
