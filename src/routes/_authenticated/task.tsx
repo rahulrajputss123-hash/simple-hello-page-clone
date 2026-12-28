@@ -41,13 +41,9 @@ import { useAuth } from "@/lib/auth";
 import { formatReward } from "@/lib/format-reward";
 import { listActiveCampaigns, listMySubmissions } from "@/lib/marketplace.functions";
 import { getSurveyTasks, startSurveyTaskFn, checkSurveyTaskEligibility } from "@/lib/survey-tasks.functions.user";
-import { getActiveOfferTasks, validateOfferTaskEligibility } from "@/lib/offer-tasks.functions";
-import { getOfferTasks, startOfferTaskFn, checkOfferTaskEligibility } from "@/lib/offer-tasks.functions.user";
-import { useOfferActions } from "@/lib/offers/useOfferActions";
-import { trackOfferClick } from "@/lib/offers.functions";
-import { getToroxClickUrl } from "@/lib/offers/torox.functions";
-import { resolveOfferClickUrl } from "@/lib/offers/click-url";
-import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
+import { getOfferTasks } from "@/lib/offer-tasks.functions.user";
+import { useStartOfferTask } from "@/lib/offers/useStartOfferTask";
+import { toPlainText } from "@/lib/text/plain-text";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/task")({
@@ -352,78 +348,8 @@ type OfferTaskCardProps = {
 };
 
 const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) {
-  const { session } = useAuth();
-  const { claimOffer } = useOfferActions();
-  const validateEligibility = useServerFn(validateOfferTaskEligibility);
-  const trackClick = useServerFn(trackOfferClick);
-  const getToroxUrl = useServerFn(getToroxClickUrl);
-  const [starting, setStarting] = useState(false);
-
-  const handleStart = async () => {
-    setStarting(true);
-    try {
-      // Validate eligibility on server before starting
-      const validation = await validateEligibility({ data: { taskId: task.id } });
-      
-      if (validation.error) {
-        toast.error(validation.error);
-        setStarting(false);
-        return;
-      }
-
-      // Auto-postback offers: only open tracking link, never create a claim
-      // Follow the same flow as OfferDetailsView handlePrimaryAction
-      
-      if (task.provider_slug === "torox" && task.click_url?.startsWith(TOROX_CLICK_URL_SENTINEL)) {
-        // Torox special handling - use claimOffer mutation which handles getToroxUrl
-        claimOffer.mutate(
-          {
-            offerId: task.offer_id,
-            proofUrl: null,
-            hasClickUrl: true,
-            clickUrl: task.click_url,
-            provider_slug: task.provider_slug,
-            external_offer_id: task.external_offer_id,
-          },
-          {
-            onSuccess: () => {
-              toast.success("Offer opened in new tab");
-            },
-            onError: (error) => {
-              toast.error(error instanceof Error ? error.message : "Failed to start offer");
-            },
-            onSettled: () => {
-              setStarting(false);
-            },
-          }
-        );
-      } else if (task.click_url) {
-        // Direct link opening for other auto_postback offers (Gemiad, etc.)
-        
-        // Build the per-user tracking link; no signed-in user or a leftover placeholder = do not open
-        const link = resolveOfferClickUrl({
-          click_url: task.click_url,
-          provider_slug: task.provider_slug,
-          external_offer_id: task.external_offer_id,
-          userId: session?.user.id,
-        });
-        if (link.ok) {
-          void trackClick({ data: { offerId: task.offer_id } }).catch(() => {});
-          window.open(link.url, "_blank", "noopener,noreferrer");
-          toast.success("Offer opened in new tab");
-        } else {
-          toast.error(link.error);
-        }
-        setStarting(false);
-      } else {
-        toast.error("No click URL available");
-        setStarting(false);
-      }
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to start offer");
-      setStarting(false);
-    }
-  };
+  const { start, starting } = useStartOfferTask();
+  const handleStart = () => void start(task);
 
   return (
     <div className="surface-card w-full min-w-0 overflow-hidden p-4" data-testid={`offer-task-card-${task.id}`}>
@@ -444,7 +370,7 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
       <div className="mt-4">
         <p className="font-bold break-words leading-tight">{task.title}</p>
         <p className="mt-0.5 break-words line-clamp-3 text-xs text-muted-foreground">
-          {task.description || "Complete this network offer for a fixed reward. No proof required."}
+          {toPlainText(task.description) || "Complete this network offer for a fixed reward. No proof required."}
         </p>
       </div>
       <div className="mt-4">

@@ -47,6 +47,8 @@ export default defineConfig({
       'tests/playtime.test.ts',
       'tests/rapidoreach-surveys.test.ts',
       'tests/rapidoreach-diagnose.test.ts',
+      'tests/plain-text.test.ts',
+      'tests/server-import-exports.test.ts',
       'tests/section-ranking.test.ts',
       'tests/offer-link.test.ts',
       'tests/offerwall-home-cards.test.ts',
