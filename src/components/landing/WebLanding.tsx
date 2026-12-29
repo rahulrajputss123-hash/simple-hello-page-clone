@@ -517,6 +517,9 @@ function Footer() {
         <SocialLinks />
 
         <nav className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+          <Link to="/blog" className="transition-colors hover:text-foreground">
+            Blog
+          </Link>
           <Link to="/legal/privacy" className="transition-colors hover:text-foreground">
             Privacy
           </Link>
