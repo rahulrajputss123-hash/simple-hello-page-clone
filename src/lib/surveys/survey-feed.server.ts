@@ -9,6 +9,7 @@ import { createHash, createHmac } from "crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { postalCodeForNetwork } from "./postal-code";
 import { ttlCache, ttlCacheByKey } from "../ttl-cache.server";
+import { logRapidoReachFetch } from "./rapidoreach-fetch-log";
 
 /**
  * Expected "no inventory" outcomes from a survey network (not bugs): logged at warn level and
@@ -510,19 +511,30 @@ export async function fetchRapidoReachSurveys(params: SurveyFeedParams): Promise
     if (zip) body["ZipCode"] = zip;
   }
 
-  const response = await fetch("https://www.rapidoreach.com/getallsurveys-api", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-RapidoReach-Api-Key": apiKey },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
-  });
+  let response: Response;
+  try {
+    response = await fetch("https://www.rapidoreach.com/getallsurveys-api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-RapidoReach-Api-Key": apiKey },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (err) {
+    // Network error / timeout: log it as "error" (no message, nothing sensitive), then fail as before.
+    logRapidoReachFetch({ userId: params.userId, country: params.countryCode, code: null, surveyCount: 0 });
+    throw err;
+  }
   const data = (await response.json().catch(() => null)) as {
     ErrorCode?: string;
     Data?: Array<Record<string, unknown>>;
   } | null;
   const code = data?.ErrorCode ?? "";
+  // One light log line per user per hour: user id, country, result, survey count (no IP / keys / UID).
+  const logResult = (surveyCount: number) =>
+    logRapidoReachFetch({ userId: params.userId, country: params.countryCode, code, surveyCount });
 
   if (!response.ok) {
+    logResult(0);
     // Validation paths answer HTTP 400 with an ErrorCode: the user/country simply has no surveys.
     if (response.status === 400 && (code === "INVALID_PROFILE" || code === "COUNTRY_LANGUAGE_UNSUPPORTED")) {
       throw new SurveyNetworkUnavailable(code);
@@ -530,9 +542,13 @@ export async function fetchRapidoReachSurveys(params: SurveyFeedParams): Promise
     throw new Error(`HTTP ${response.status}${code ? `: ${code}` : ""}`);
   }
   if (code === "NOT_FOUND" || code === "FRAUD_BLOCKED") {
+    logResult(0);
     throw new SurveyNetworkUnavailable(code === "NOT_FOUND" ? "No surveys for this user/country" : "User not eligible");
   }
-  if (code !== "SUCCESS") throw new Error(`RapidoReach ${code || "bad response"}`);
+  if (code !== "SUCCESS") {
+    logResult(0);
+    throw new Error(`RapidoReach ${code || "bad response"}`);
+  }
 
   const surveys: Survey[] = [];
   for (const s of data?.Data ?? []) {
@@ -551,6 +567,7 @@ export async function fetchRapidoReachSurveys(params: SurveyFeedParams): Promise
       entryLink: url,
     });
   }
+  logResult(surveys.length);
   if (surveys.length === 0) throw new SurveyNetworkUnavailable("No surveys for this user/country");
   return surveys;
 }
