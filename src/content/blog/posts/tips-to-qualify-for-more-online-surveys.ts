@@ -5,8 +5,8 @@ const post: BlogPost = {
   title: "7 Tips to Qualify for More Online Surveys",
   description:
     "Getting screened out of paid surveys? These seven practical tips explain how profiles, honest answers and timing help you qualify for more online surveys.",
-  publishedAt: "2027-01-01",
-  updatedAt: "2027-01-01",
+  publishedAt: "2026-12-28",
+  updatedAt: "2026-12-28",
   author: { name: "CashGPT Team", role: "Editorial" },
   category: "Tips",
   tags: ["surveys", "tips", "profile", "screen-outs"],

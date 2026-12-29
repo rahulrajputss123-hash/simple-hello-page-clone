@@ -6,8 +6,8 @@ const post: BlogPost = {
   metaTitle: "Paid Per Click Sites: How PTC Works and What to Expect",
   description:
     "Learn how paid per click sites work, why ad clicks pay very little, how to spot PTC scams and how timed PTC tasks work on CashGPT.",
-  publishedAt: "2027-01-01",
-  updatedAt: "2027-01-01",
+  publishedAt: "2026-12-28",
+  updatedAt: "2026-12-28",
   author: { name: "Rahul Rajput" },
   category: "Guides",
   tags: ["paid per click", "PTC", "scams", "micro tasks"],
