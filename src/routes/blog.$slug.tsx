@@ -1,5 +1,6 @@
 import { Link, createFileRoute, notFound } from "@tanstack/react-router";
 import { BlogLayout, SignupCta } from "@/components/blog/BlogLayout";
+import { InlineText, SectionView } from "@/components/blog/BlogRichText";
 import { getPost, getRelatedPosts } from "@/content/blog";
 import type { BlogPost } from "@/content/blog";
 import {
@@ -59,24 +60,17 @@ function BlogPostPage() {
           </p>
         </header>
 
-        <p className="mt-5 text-base leading-relaxed sm:text-lg">{post.intro}</p>
+        <p className="mt-5 text-base leading-relaxed sm:text-lg">
+          <InlineText text={post.intro} />
+        </p>
+        {post.introExtra?.map((text, i) => (
+          <p key={i} className="mt-3 leading-relaxed text-foreground/90">
+            <InlineText text={text} />
+          </p>
+        ))}
 
         {post.sections.map((section) => (
-          <section key={section.heading} className="mt-7">
-            <h2 className="text-xl font-bold leading-snug sm:text-2xl">{section.heading}</h2>
-            {section.paragraphs.map((p, i) => (
-              <p key={i} className="mt-3 leading-relaxed text-foreground/90">
-                {p}
-              </p>
-            ))}
-            {section.bullets && (
-              <ul className="mt-3 list-disc space-y-2 pl-5 leading-relaxed text-foreground/90">
-                {section.bullets.map((b, i) => (
-                  <li key={i}>{b}</li>
-                ))}
-              </ul>
-            )}
-          </section>
+          <SectionView key={section.heading} section={section} />
         ))}
 
         <SignupCta className="mt-8" />
@@ -89,11 +83,15 @@ function BlogPostPage() {
             {post.faq.map((item) => (
               <div key={item.question} className="rounded-xl border border-border p-4">
                 <dt className="font-semibold">{item.question}</dt>
-                <dd className="mt-1 text-sm leading-relaxed text-muted-foreground">{item.answer}</dd>
+                <dd className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                  <InlineText text={item.answer} />
+                </dd>
               </div>
             ))}
           </dl>
         </section>
+
+        {post.closing && <SectionView section={post.closing} />}
       </article>
 
       {related.length > 0 && (

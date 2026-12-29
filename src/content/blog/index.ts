@@ -1,6 +1,6 @@
 import type { BlogPost } from "./types";
 
-export type { BlogPost, BlogFaq, BlogSection } from "./types";
+export type { BlogPost, BlogFaq, BlogSection, BlogBlock } from "./types";
 
 /**
  * Every file in ./posts that default-exports a BlogPost is a post. Adding a post = adding a file.

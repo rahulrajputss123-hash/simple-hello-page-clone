@@ -164,3 +164,78 @@ describe("routes and landing footer", () => {
     expect(landing).toMatch(/<Link to="\/blog"[^>]*>\s*Blog\s*<\/Link>/);
   });
 });
+
+import { isSafeHref, parseInlineLinks, stripInlineLinks } from "@/lib/seo/blog-format";
+
+describe("inline links", () => {
+  it("parses [label](href) into link segments and keeps other text", () => {
+    expect(parseInlineLinks("See [our guide](/blog/x) now.")).toEqual([
+      { text: "See " },
+      { text: "our guide", href: "/blog/x" },
+      { text: " now." },
+    ]);
+    expect(stripInlineLinks("See [our guide](/blog/x) now.")).toBe("See our guide now.");
+    expect(parseInlineLinks("no links")).toEqual([{ text: "no links" }]);
+  });
+
+  it("never turns unsafe targets into links", () => {
+    expect(isSafeHref("/blog/x")).toBe(true);
+    expect(isSafeHref("https://cashgpt.in/")).toBe(true);
+    for (const bad of ["javascript:alert(1)", "//evil.test", "http://insecure.test", "data:text/html,x"]) {
+      expect(isSafeHref(bad)).toBe(false);
+      expect(parseInlineLinks(`[x](${bad})`).some((s) => s.href)).toBe(false);
+    }
+  });
+});
+
+describe("micro-jobs / micro-task / PTC articles", () => {
+  const slugs = ["micro-jobs-online", "micro-task-sites", "paid-per-click-sites"];
+  const metaTitles: Record<string, string> = {
+    "micro-jobs-online": "Micro Jobs Online: A Beginner’s Guide (2027)",
+    "micro-task-sites": "Micro Task Sites: What They Pay and How They Work",
+    "paid-per-click-sites": "Paid Per Click Sites: How PTC Works and What to Expect",
+  };
+
+  it("exist next to the original posts, authored by Rahul Rajput", () => {
+    for (const slug of slugs) {
+      const p = getPost(slug);
+      expect(p, slug).toBeDefined();
+      expect(p!.author.name).toBe("Rahul Rajput");
+      expect(postDocumentTitle(p!)).toBe(metaTitles[slug]);
+      expect(p!.closing).toBeDefined();
+    }
+    for (const old of ["how-to-earn-with-surveys-and-app-offers", "tips-to-qualify-for-more-online-surveys", "how-to-spot-a-legit-rewards-app"]) {
+      expect(getPost(old), old).toBeDefined();
+    }
+  });
+
+  it("the SEO details block is not part of the page content", () => {
+    for (const slug of slugs) {
+      const text = JSON.stringify(getPost(slug));
+      for (const hidden of ["SEO details", "Primary keyword", "Meta title", "Meta description", "for the builder"]) {
+        expect(text).not.toContain(hidden);
+      }
+    }
+  });
+
+  it("keeps the internal links and the pay table as written", () => {
+    const sites = JSON.stringify(getPost("micro-task-sites"));
+    expect(sites).toContain("[beginner’s guide to micro jobs online](/blog/micro-jobs-online)");
+    expect(sites).toContain("[Create your free CashGPT account](/)");
+    expect(JSON.stringify(getPost("paid-per-click-sites"))).toContain("[micro task sites](/blog/micro-task-sites)");
+    const table = getPost("micro-task-sites")!.sections.flatMap((s) => s.blocks ?? []).find((b) => b.type === "table");
+    expect(table && table.type === "table" && table.headers).toEqual(["Task type", "What you do", "How pay usually compares"]);
+    expect(table && table.type === "table" && table.rows).toHaveLength(5);
+  });
+
+  it("FAQ structured data has no link markup", () => {
+    const answers = faqJsonLd(getPost("paid-per-click-sites")!).mainEntity.map((q) => q.acceptedAnswer.text);
+    for (const a of answers) expect(a).not.toMatch(/\]\(/);
+    expect(answers.join(" ")).toContain("See our guide to micro task sites.");
+  });
+
+  it("are in the sitemap", () => {
+    const xml = buildSitemapXml();
+    for (const slug of slugs) expect(xml).toContain(`<loc>https://cashgpt.in/blog/${slug}</loc>`);
+  });
+});

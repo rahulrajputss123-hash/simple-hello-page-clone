@@ -1,4 +1,5 @@
 import type { BlogPost } from "@/content/blog";
+import { stripInlineLinks } from "./blog-format";
 import { DEFAULT_OG_IMAGE, SITE_NAME, SITE_URL, absoluteUrl } from "./site";
 
 export const BLOG_TITLE = "CashGPT Blog: Guides on Surveys, Offers and Online Rewards";
@@ -9,9 +10,9 @@ export function postPath(slug: string): string {
   return `/blog/${slug}`;
 }
 
-/** Page <title>: the post title plus the site name, unique per post. */
+/** Page <title>: the post's own metaTitle if it has one, otherwise the title plus the site name. */
 export function postDocumentTitle(post: BlogPost): string {
-  return `${post.title} | ${SITE_NAME} Blog`;
+  return post.metaTitle?.trim() || `${post.title} | ${SITE_NAME} Blog`;
 }
 
 /** Serialises JSON-LD for an inline <script>. "<" is escaped so content can never close the tag. */
@@ -50,7 +51,7 @@ export function faqJsonLd(post: BlogPost) {
     mainEntity: post.faq.map((item) => ({
       "@type": "Question",
       name: item.question,
-      acceptedAnswer: { "@type": "Answer", text: item.answer },
+      acceptedAnswer: { "@type": "Answer", text: stripInlineLinks(item.answer) },
     })),
   };
 }
