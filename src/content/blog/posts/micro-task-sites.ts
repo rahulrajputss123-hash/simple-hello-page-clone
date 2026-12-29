@@ -6,8 +6,8 @@ const post: BlogPost = {
   metaTitle: "Micro Task Sites: What They Pay and How They Work",
   description:
     "See how micro task sites work, what different tasks pay, how payouts differ and what to check before you join one.",
-  publishedAt: "2026-12-28",
-  updatedAt: "2026-12-28",
+  publishedAt: "2027-01-01",
+  updatedAt: "2027-01-01",
   author: { name: "Rahul Rajput" },
   category: "Guides",
   tags: ["micro task sites", "micro tasks", "payouts", "beginners"],

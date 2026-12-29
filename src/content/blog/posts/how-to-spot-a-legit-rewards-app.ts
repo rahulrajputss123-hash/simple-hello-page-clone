@@ -5,8 +5,8 @@ const post: BlogPost = {
   title: "How to Spot a Legit Rewards App: 7 Warning Signs",
   description:
     "Before you sign up for an earning app, check these seven signs. Learn how to tell a legitimate rewards platform from a scam and protect your data and time.",
-  publishedAt: "2026-12-28",
-  updatedAt: "2026-12-28",
+  publishedAt: "2027-01-01",
+  updatedAt: "2027-01-01",
   author: { name: "CashGPT Team", role: "Editorial" },
   category: "Safety",
   tags: ["safety", "scams", "rewards apps", "privacy"],

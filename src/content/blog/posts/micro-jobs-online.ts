@@ -6,8 +6,8 @@ const post: BlogPost = {
   metaTitle: "Micro Jobs Online: A Beginner’s Guide (2027)",
   description:
     "Learn how micro jobs online work, what small tasks really pay, how to avoid scams and how to start earning on CashGPT with a $5 minimum withdrawal.",
-  publishedAt: "2026-12-28",
-  updatedAt: "2026-12-28",
+  publishedAt: "2027-01-01",
+  updatedAt: "2027-01-01",
   author: { name: "Rahul Rajput" },
   category: "Guides",
   tags: ["micro jobs", "micro tasks", "beginners", "withdrawals"],

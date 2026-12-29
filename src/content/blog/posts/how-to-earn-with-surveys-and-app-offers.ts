@@ -5,8 +5,8 @@ const post: BlogPost = {
   title: "How to Earn Rewards Online with Surveys and App Offers",
   description:
     "A beginner's guide to earning rewards online in India with paid surveys, app offers and quests: how each works, what to expect and how to start safely.",
-  publishedAt: "2026-12-28",
-  updatedAt: "2026-12-28",
+  publishedAt: "2027-01-01",
+  updatedAt: "2027-01-01",
   author: { name: "CashGPT Team", role: "Editorial" },
   category: "Guides",
   tags: ["surveys", "app offers", "beginners", "rewards"],
