@@ -56,6 +56,9 @@ export const getOfferTasks = createServerFn({ method: "POST" })
           countries,
           devices,
           is_active,
+          source,
+          provider_id,
+          last_seen_at,
           icon,
           image_url,
           click_url,
@@ -76,9 +79,13 @@ export const getOfferTasks = createServerFn({ method: "POST" })
     if (!tasks) return [];
     
     // Also filter out tasks whose network offer is not active
+    // Offers the network no longer sends are hidden too (the task comes back if the offer does).
+    const { isOfferGone } = await import("./offers/gone-offers");
+    const { providerLatestSeen } = await import("./offers/gone-offers.server");
+    const latestSeen = await providerLatestSeen(tasks.map((t: any) => t.offers?.provider_id));
     const activeTasks = tasks.filter((t: any) => {
       const offer = t.offers;
-      return offer && offer.is_active === true;
+      return offer && offer.is_active === true && !isOfferGone(offer, latestSeen);
     });
 
     // Check which tasks user has already completed

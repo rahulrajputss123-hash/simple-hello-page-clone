@@ -25,6 +25,8 @@ import {
   ProviderTimeoutError,
 } from "./provider-errors";
 import { OFFER_COMPARE_SELECT, availabilityNeedsWrite, planOfferWrites, stableHash } from "./refresh-diff";
+import { isOfferGone, limitKeepingPinned } from "./gone-offers";
+import { providerLatestSeen, taskPinnedExternalIds } from "./gone-offers.server";
 import { PROVIDER_API_LIMITS, createLocalLimiter, isRateLimitMessage } from "./provider-rate-limits";
 import {
   buildSnapshotDetailFields,
@@ -509,7 +511,12 @@ async function refreshProviderCountry(
     ? await withTimeout(fetchPromise, fetchTimeoutMs, `${provider.slug} fetch timed out after ${fetchTimeoutMs}ms`)
     : await fetchPromise;
   if (metrics) metrics.fetchCpuMs += cpuSince(fetchCpu);
-  const limited = fetched.slice(0, maxOffers);
+  // Offers with an active offer task are kept even beyond the cap, so they are not mistaken for "gone".
+  const limited = limitKeepingPinned(
+    fetched,
+    maxOffers,
+    fetched.length > maxOffers ? await taskPinnedExternalIds(provider.id) : new Set<string>(),
+  );
   const writeCpu = cpuMark();
 
   let cached: CachedOffer[] = [];
@@ -1244,7 +1251,7 @@ export async function buildFeaturedSnapshotOffers(
         supabaseAdmin
           .from("offers")
           .select(
-            "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, revenue_share, raw_payload, offer_providers!inner(name, default_revenue_share), offer_tasks!left(is_active)" +
+            "id, title, description, requirements, not_allowed, icon, reward_amount, click_url, source, provider_id, external_offer_id, is_active, expires_at, is_limited_deal, deal_group_id, actual_cost, payout_percentage, max_payout_cap, display_price, display_percent, payout_mode, category, category_manual, tags, tags_manual, push_to_bottom, devices, revenue_share, raw_payload, last_seen_at, offer_providers!inner(name, default_revenue_share), offer_tasks!left(is_active)" +
               imageCol(hasImageUrl) +
               sectionCols(hasSectionCols, true),
           )
@@ -1275,10 +1282,13 @@ export async function buildFeaturedSnapshotOffers(
     visibleOfferIdsForCountry(collectedIds, country),
   ]);
 
+  // Offers the network stopped sending (stale cached lists of rarely refreshed countries) are hidden.
+  const latestSeenByProvider = await providerLatestSeen(providers.map((p) => p.id));
   // Process network offers - filter by country availability
   const now = Date.now();
   const networkOffers: FeaturedOffer[] = ((networkOffersData.data ?? []) as any[])
     .filter((o) => !o.expires_at || new Date(o.expires_at).getTime() > now)
+    .filter((o) => !isOfferGone(o, latestSeenByProvider))
     .filter((o) => hasValidReward(Number(o.reward_amount))) // Filter zero-reward offers
     .filter((o) => {
       // Filter out offers with active offer_tasks (network offer tasks)

@@ -40,12 +40,19 @@ export const listOfferTasks = createServerFn({ method: "POST" })
           devices,
           expires_at,
           is_active,
+          source,
+          provider_id,
+          last_seen_at,
           offer_providers (slug, name)
         )
       `)
       .order("created_at", { ascending: false });
 
     if (error) throw new Error(error.message);
+
+    const { offerNetworkState } = await import("./offers/gone-offers");
+    const { providerLatestSeen } = await import("./offers/gone-offers.server");
+    const latestSeen = await providerLatestSeen((data || []).map((t: any) => t.offers?.provider_id));
 
     // Get detailed stats for each task
     const tasksWithStats = await Promise.all(
@@ -107,6 +114,8 @@ export const listOfferTasks = createServerFn({ method: "POST" })
 
         return {
           ...task,
+          // Shown in the admin list: users no longer see this task.
+          network_state: task.offers ? offerNetworkState(task.offers, latestSeen) : ("ok" as const),
           stats: {
             total_starts: starts,
             total_completions: completions,
@@ -310,6 +319,9 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
           devices,
           expires_at,
           is_active,
+          source,
+          provider_id,
+          last_seen_at,
           click_url,
           external_offer_id,
           payout_mode,
@@ -331,6 +343,10 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
 
     const completedOfferIds = new Set((claims || []).map((c: any) => c.offer_id));
 
+    const { isOfferGone } = await import("./offers/gone-offers");
+    const { providerLatestSeen } = await import("./offers/gone-offers.server");
+    const latestSeen = await providerLatestSeen(tasks.map((t: any) => t.offers?.provider_id));
+
     // Filter and enrich tasks
     const eligibleTasks = tasks
       .filter((task: any) => {
@@ -339,6 +355,7 @@ export const getActiveOfferTasks = createServerFn({ method: "POST" })
 
         // Check if offer is active
         if (!offer.is_active) return false;
+        if (isOfferGone(offer, latestSeen)) return false;
 
         // Check if expired
         if (offer.expires_at && new Date(offer.expires_at) < new Date()) {
@@ -493,7 +510,10 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
           countries,
           devices,
           expires_at,
-          is_active
+          is_active,
+          source,
+          provider_id,
+          last_seen_at
         )
       `)
       .eq("id", data.taskId)
@@ -519,6 +539,14 @@ export const validateOfferTaskEligibility = createServerFn({ method: "POST" })
     if (!offer.is_active) {
       await logStartResult(context.userId, data.taskId, false, "offer_inactive", task?.display_mode);
       return { error: "Offer is no longer active" };
+    }
+
+    // The network stopped sending this offer: do not let it start.
+    const { isOfferGone } = await import("./offers/gone-offers");
+    const { providerLatestSeen } = await import("./offers/gone-offers.server");
+    if (isOfferGone(offer, await providerLatestSeen([offer.provider_id]))) {
+      await logStartResult(context.userId, data.taskId, false, "offer_gone", task?.display_mode);
+      return { error: "Offer is no longer available" };
     }
 
     // Check if expired
