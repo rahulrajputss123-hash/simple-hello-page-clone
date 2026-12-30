@@ -653,7 +653,7 @@ export const fetchSurveyFeed = createServerFn({ method: "POST" })
     console.log(`[quest-survey-feed] Raw surveys count: ${result.surveys.length}`);
     console.log(`[quest-survey-feed] Networks status:`, result.networks.map(n => `${n.network}(${n.ok ? n.count : "FAIL:" + n.reason})`).join(", "));
 
-    // Separate CPX and TheoremReach surveys
+    // Separate surveys per network
     const cpxSurveys = result.surveys.filter((s) => s.network === "cpxresearch");
     const theoremreachSurveys = result.surveys.filter((s) => s.network === "theoremreach");
 
@@ -661,7 +661,8 @@ export const fetchSurveyFeed = createServerFn({ method: "POST" })
 
     // Mix surveys based on performance score
     // Score = (conversion × 0.6) + (rating × 20 × 0.3) + (payout × 10 × 0.1)
-    const allSurveys = [...cpxSurveys, ...theoremreachSurveys];
+    const timewallSurveys = result.surveys.filter((s) => s.network === "timewall");
+    const allSurveys = [...cpxSurveys, ...theoremreachSurveys, ...timewallSurveys];
     
     allSurveys.sort((a, b) => {
       const scoreA = 
@@ -681,30 +682,6 @@ export const fetchSurveyFeed = createServerFn({ method: "POST" })
 
     // Combine: sorted by performance
     const sortedSurveys = allSurveys;
-
-    // Add ONE Timewall wall card at the very end if allowed
-    if (quest.allowed_networks?.includes("timewall")) {
-      const { data: timewallProvider } = await supabaseAdmin
-        .from("sdk_offerwall_providers")
-        .select("app_id")
-        .eq("slug", "timewall")
-        .maybeSingle();
-
-      if (timewallProvider?.app_id) {
-        const timewallUrl = `https://timewall.io/users/login?oid=${timewallProvider.app_id}&uid=${encodeURIComponent(context.userId)}`;
-        sortedSurveys.push({
-          id: "timewall-wall",
-          network: "timewall" as const,
-          title: "Timewall Surveys",
-          payoutUsd: 0,
-          loi: 0,
-          entryLink: timewallUrl,
-        });
-        console.log(`[quest-survey-feed] Added Timewall wall card`);
-      } else {
-        console.log(`[quest-survey-feed] Timewall provider not found in database`);
-      }
-    }
 
     console.log(`[quest-survey-feed] Final survey count: ${sortedSurveys.length}`);
 

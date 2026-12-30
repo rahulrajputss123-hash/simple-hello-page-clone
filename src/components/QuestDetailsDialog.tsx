@@ -17,7 +17,6 @@ import { useCheckinHeartbeat } from "@/hooks/useCheckinHeartbeat";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActiveTimeProgress } from "@/components/ActiveTimeProgress";
 import { useServerFn } from "@tanstack/react-start";
-import { useAuth } from "@/lib/auth";
 
 /**
  * Pre-start confirmation sheet for Starter Quests.
@@ -976,7 +975,6 @@ function SurveyQuestFeed({
   open: boolean;
 }) {
   const queryClient = useQueryClient();
-  const { session } = useAuth();
   const fetchFeed = useServerFn(fetchSurveyFeed);
   const startQuest = useServerFn(startSurveyQuest);
   const fetchProgress = useServerFn(getSurveyQuestProgress);
@@ -1120,28 +1118,6 @@ function SurveyQuestFeed({
         ) : (
           <div className="space-y-2">
             {surveys.map((survey: any) => {
-              // Special rendering for Timewall wall card
-              if (survey.network === "timewall" && survey.id === "timewall-wall") {
-                return (
-                  <button
-                    key={`${survey.network}-${survey.id}`}
-                    onClick={() => handleSurveyClick(survey)}
-                    disabled={opening === survey.id || credited}
-                    className="w-full flex items-center justify-between rounded-lg border border-primary/30 bg-primary/5 p-3 transition-colors hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <div>
-                      <p className="font-medium text-sm">Timewall Surveys</p>
-                      <p className="text-xs text-muted-foreground">Browse more surveys</p>
-                    </div>
-                    {opening === survey.id ? (
-                      <Loader2 className="size-5 shrink-0 animate-spin text-primary" />
-                    ) : (
-                      <ArrowUpRight className="size-5 text-primary" />
-                    )}
-                  </button>
-                );
-              }
-
               // Regular survey card
               return (
                 <button
@@ -1153,12 +1129,14 @@ function SurveyQuestFeed({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2 mb-1">
                       <span className="font-medium text-sm line-clamp-1">{survey.title}</span>
-                      <span className="shrink-0 font-semibold text-primary">
-                        +${survey.payoutUsd.toFixed(2)}
-                      </span>
+                      {!survey.isProfile && (
+                        <span className="shrink-0 font-semibold text-primary">
+                          +${survey.payoutUsd.toFixed(2)}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                      <span>{survey.loi} min</span>
+                      <span>{survey.isProfile ? "To unlock surveys" : `${survey.loi} min`}</span>
                       {survey.rating && <span>★ {survey.rating.toFixed(1)}</span>}
                       <span className="capitalize">{survey.network.replace("research", "")}</span>
                     </div>
@@ -1174,30 +1152,6 @@ function SurveyQuestFeed({
           </div>
         )}
       </section>
-
-      {/* Standalone Timewall Card - Always Shows When Timewall Allowed */}
-      {quest.allowed_networks?.includes("timewall") && session?.user?.id && (
-        <section>
-          <button
-            onClick={() => {
-              // Get Timewall app_id from environment or use default
-              const timewallAppId = "b6537df755dd96d2";
-              const userId = session.user.id;
-              const timewallUrl = `https://timewall.io/users/login?oid=${timewallAppId}&uid=${encodeURIComponent(userId)}`;
-              window.open(timewallUrl, "_blank", "noopener,noreferrer");
-              toast.success("Timewall opened in new tab");
-            }}
-            disabled={credited}
-            className="w-full flex items-center justify-between rounded-lg border border-primary/30 bg-primary/5 p-3 transition-colors hover:bg-primary/10 disabled:opacity-50"
-          >
-            <div>
-              <p className="font-medium text-sm">Timewall Surveys</p>
-              <p className="text-xs text-muted-foreground">Browse more surveys</p>
-            </div>
-            <ArrowUpRight className="size-5 text-primary" />
-          </button>
-        </section>
-      )}
 
       {/* Info */}
       <section className="flex items-start gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs text-primary">

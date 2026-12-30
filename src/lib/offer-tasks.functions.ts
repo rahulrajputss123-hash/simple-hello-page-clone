@@ -253,6 +253,21 @@ export const saveOfferTask = createServerFn({ method: "POST" })
   });
 
 /**
+ * Turn an offer task on or off (admin only). Changes only is_active: the list switch must not resend
+ * (and overwrite) the task's title, description, countries, devices or steps.
+ */
+export const setOfferTaskActive = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => z.object({ id: z.string().min(1), isActive: z.boolean() }).parse(data))
+  .handler(async ({ context, data }) => {
+    const { assertAdmin } = await import("./coinquest.server");
+    await assertAdmin(context.supabase, context.userId);
+    const { error } = await db.from("offer_tasks").update({ is_active: data.isActive }).eq("id", data.id);
+    if (error) throw new Error(error.message);
+    return { success: true };
+  });
+
+/**
  * Delete offer task (admin only)
  * Completions are preserved via CASCADE
  */

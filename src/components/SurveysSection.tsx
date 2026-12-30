@@ -31,6 +31,8 @@ type Survey = {
   loi: number; // Minutes
   rating?: number | undefined; // 0-5, explicit undefined for exactOptionalPropertyTypes
   entryLink: string;
+  /** Profile form of the network, not a survey. */
+  isProfile?: boolean | undefined;
 };
 
 type NetworkStatus = {
@@ -124,71 +126,6 @@ function SurveyCard({ survey }: { survey: Survey }) {
   const providerName = SURVEY_PROVIDER_NAMES[survey.network] || survey.network;
   const providerColors = SURVEY_PROVIDER_COLORS[survey.network];
 
-  // Timewall wall card
-  if (survey.network === "timewall" && survey.id === "timewall-wall") {
-    return (
-      <button
-        onClick={handleClick}
-        className="group relative flex h-full min-h-[180px] flex-col gap-2.5 overflow-hidden rounded-2xl p-3 text-left transition-transform active:scale-[0.98]"
-        style={{
-          background: `linear-gradient(to bottom, ${providerColors.bg}, white)`,
-          border: `1px solid ${providerColors.border}`,
-        }}
-      >
-        {/* Provider chip */}
-        <div className="absolute right-2 top-2 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-full bg-white px-1.5 py-0.5 shadow-sm">
-          {providerImage && !imageBroken ? (
-            <>
-              <img
-                src={providerImage}
-                alt={providerName}
-                className="h-5 w-5 shrink-0 object-contain"
-                loading="lazy"
-                decoding="async"
-                onError={() => setImageBroken(true)}
-              />
-              <span 
-                className="text-[9px] font-semibold text-foreground"
-                style={{
-                  maxWidth: "14ch",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {providerName}
-              </span>
-            </>
-          ) : (
-            <span 
-              className="text-[9px] font-semibold text-foreground"
-              style={{
-                maxWidth: "14ch",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {providerName}
-            </span>
-          )}
-        </div>
-
-        {/* Content */}
-        <div className="mt-4 flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="text-sm font-medium">Timewall Surveys</div>
-          <div className="text-xs text-muted-foreground">Browse more surveys</div>
-          
-          {/* Open button */}
-          <Button size="sm" className="mt-auto w-full text-xs">
-            Open
-            <ExternalLink className="ml-1 h-3 w-3" />
-          </Button>
-        </div>
-      </button>
-    );
-  }
-
   // Regular survey card
   return (
     <button
@@ -240,27 +177,33 @@ function SurveyCard({ survey }: { survey: Survey }) {
 
       {/* Content */}
       <div className="mt-6 flex min-w-0 flex-1 flex-col gap-2 overflow-hidden">
-        {/* Reward - large, dark color */}
-        <div className="flex items-baseline gap-1">
-          <span className="text-2xl font-bold leading-none" style={{ color: "#0F3D3A" }}>
-            {survey.payoutCoins}
-          </span>
-          <span className="text-xs text-muted-foreground">coins</span>
-        </div>
+        {survey.isProfile ? (
+          <div className="text-sm font-semibold leading-snug">Complete your profile to unlock surveys</div>
+        ) : (
+          <>
+          {/* Reward - large, dark color */}
+          <div className="flex items-baseline gap-1">
+            <span className="text-2xl font-bold leading-none" style={{ color: "#0F3D3A" }}>
+              {survey.payoutCoins}
+            </span>
+            <span className="text-xs text-muted-foreground">coins</span>
+          </div>
 
-        {/* Meta: LOI and Rating - no wrap */}
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground" style={{ whiteSpace: "nowrap" }}>
-          <span>{survey.loi} min</span>
-          {survey.rating != null && survey.rating > 0 && (
-            <>
-              <span>•</span>
-              <div className="flex items-center gap-0.5">
-                <Star className="h-3 w-3 fill-yellow-400 text-yellow-400" />
-                <span>{survey.rating.toFixed(1)}</span>
-              </div>
-            </>
-          )}
-        </div>
+          {/* Meta: LOI and Rating - no wrap */}
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground" style={{ whiteSpace: "nowrap" }}>
+            <span>{survey.loi} min</span>
+            {survey.rating != null && survey.rating > 0 && (
+              <>
+                <span>•</span>
+                <div className="flex items-center gap-0.5">
+                  <Star className="h-3 w-3 fill-yellow-400 text-yellow-400" />
+                  <span>{survey.rating.toFixed(1)}</span>
+                </div>
+              </>
+            )}
+          </div>
+          </>
+        )}
 
         {/* Start button */}
         <Button size="sm" className="mt-auto w-full text-xs">

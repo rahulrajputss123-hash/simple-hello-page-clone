@@ -76,7 +76,8 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
       // Cached 5 min per instance (admin-edited, identical for every user).
       const { exchangeRate, providers } = await getSurveyPricing();
 
-      const rate = Number(exchangeRate?.value ?? 100);
+      // 1000 coins = $1 (app_settings "exchange_rate" can override).
+      const rate = Number(exchangeRate?.value ?? 1000);
       const multiplierBySlug = new Map(
         (providers ?? []).map((p: any) => [p.slug, p.reward_multiplier ?? 0.8]),
       );
@@ -151,8 +152,8 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
       const theoremreachSurveys = result.surveys
         .filter((s) => s.network === "theoremreach")
         .map((s) => {
-          const multiplier = multiplierBySlug.get("theoremreach") ?? 0.8;
-          const coins = Math.round(s.payoutUsd * rate * multiplier);
+          // s.payoutUsd already includes the provider multiplier (CPI x multiplier).
+          const coins = Math.round(s.payoutUsd * rate);
           return {
             id: s.id,
             network: s.network,
@@ -185,9 +186,25 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
           };
         })
         .map(({ _multiplier, ...card }) => card);
+      // TimeWall Survey API: s.payoutUsd already includes the provider multiplier.
+      const timewallSurveys = result.surveys
+        .filter((s) => s.network === "timewall")
+        .map((s) => ({
+          id: s.id,
+          network: s.network,
+          title: s.title,
+          payoutCoins: Math.round(s.payoutUsd * rate),
+          payoutUsd: s.payoutUsd,
+          loi: s.loi,
+          rating: s.rating,
+          conversionRate: s.conversionRate,
+          entryLink: s.entryLink,
+          ...(s.isProfile ? { isProfile: true } : {}),
+        }));
+
       // Mix surveys based on performance score
       // Score = (conversion × 0.6) + (rating × 20 × 0.3) + (payout × 10 × 0.1)
-      const allSurveys = [...cpxSurveys, ...theoremreachSurveys, ...rapidoreachSurveys];
+      const allSurveys = [...cpxSurveys, ...theoremreachSurveys, ...rapidoreachSurveys, ...timewallSurveys];
       
       allSurveys.sort((a, b) => {
         const scoreA = 
@@ -203,96 +220,8 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
         return scoreB - scoreA; // Highest score first
       });
 
-      // Insert Timewall cards at position 5 (0-indexed = 4)
-      const surveysWithTimewall = [...allSurveys];
-      
-      if (settings.timewallEnabled && allSurveys.length >= 4) {
-        const { data: timewallProvider } = await supabaseAdmin
-          .from("sdk_offerwall_providers")
-          .select("app_id")
-          .eq("slug", "timewall")
-          .maybeSingle();
-
-        if (timewallProvider?.app_id) {
-          const timewallUrl = `https://timewall.io/users/login?oid=${timewallProvider.app_id}&uid=${encodeURIComponent(context.userId)}`;
-          
-          // Create 6 Timewall cards with varied coins, time, and ratings
-          const timewallCards = [
-            {
-              id: "timewall-wall-1",
-              network: "timewall" as const,
-              title: "Timewall Surveys",
-              payoutCoins: 80,
-              payoutUsd: 0.80,
-              loi: 8,
-              rating: 4.5,
-              conversionRate: 0.75,
-              entryLink: timewallUrl,
-            },
-            {
-              id: "timewall-wall-2",
-              network: "timewall" as const,
-              title: "Timewall Surveys",
-              payoutCoins: 120,
-              payoutUsd: 1.20,
-              loi: 12,
-              rating: 4.2,
-              conversionRate: 0.68,
-              entryLink: timewallUrl,
-            },
-            {
-              id: "timewall-wall-3",
-              network: "timewall" as const,
-              title: "Timewall Surveys",
-              payoutCoins: 50,
-              payoutUsd: 0.50,
-              loi: 5,
-              rating: 4.7,
-              conversionRate: 0.82,
-              entryLink: timewallUrl,
-            },
-            {
-              id: "timewall-wall-4",
-              network: "timewall" as const,
-              title: "Timewall Surveys",
-              payoutCoins: 200,
-              payoutUsd: 2.00,
-              loi: 20,
-              rating: 4.0,
-              conversionRate: 0.60,
-              entryLink: timewallUrl,
-            },
-            {
-              id: "timewall-wall-5",
-              network: "timewall" as const,
-              title: "Timewall Surveys",
-              payoutCoins: 150,
-              payoutUsd: 1.50,
-              loi: 15,
-              rating: 4.3,
-              conversionRate: 0.70,
-              entryLink: timewallUrl,
-            },
-            {
-              id: "timewall-wall-6",
-              network: "timewall" as const,
-              title: "Timewall Surveys",
-              payoutCoins: 100,
-              payoutUsd: 1.00,
-              loi: 10,
-              rating: 4.6,
-              conversionRate: 0.78,
-              entryLink: timewallUrl,
-            },
-          ];
-          
-          // Insert at position 5 (after 4th survey)
-          surveysWithTimewall.splice(4, 0, ...timewallCards);
-        }
-      }
-
       return {
-        surveys: surveysWithTimewall,
+        surveys: allSurveys,
         networks: result.networks,
       };
     }),

@@ -26,6 +26,7 @@ import {
 } from "./provider-errors";
 import { OFFER_COMPARE_SELECT, availabilityNeedsWrite, planOfferWrites, stableHash } from "./refresh-diff";
 import { isOfferGone, limitKeepingPinned } from "./gone-offers";
+import { needsViewerIp, usableCachedOffers } from "./viewer-geo";
 import { providerLatestSeen, taskPinnedExternalIds } from "./gone-offers.server";
 import { PROVIDER_API_LIMITS, createLocalLimiter, isRateLimitMessage } from "./provider-rate-limits";
 import {
@@ -83,6 +84,8 @@ let _enabledProvidersCache: { data: OfferProvider[]; expires: number } | null = 
 const PROVIDERS_CACHE_TTL_MS = 60_000;
 
 type CachedOffer = {
+  /** Fetched with a real viewer IP (only meaningful for viewer-geo providers). */
+  geo?: boolean;
   id: string;
   externalOfferId: string | null;
   title: string;
@@ -498,6 +501,9 @@ async function refreshProviderCountry(
   // before any DB write, and the late adapter result (if any) is discarded.
   // Providers with a published request limit: reserve a call slot from the SHARED limiter first.
   // No slot -> nothing is sent; the caller defers this refresh and the cached feed stays in use.
+  if (needsViewerIp(provider.slug) && !ip) {
+    throw new Error(`${provider.name ?? provider.slug} picks offers by the viewer's IP: it is refreshed when a user opens the feed.`);
+  }
   await reserveProviderCallOrThrow(provider.slug);
 
   const fetchCpu = cpuMark();
@@ -641,6 +647,7 @@ async function refreshProviderCountry(
       title: r.title,
       rewardAmount: Number(r.reward_amount),
       networkPayout: r.network_payout == null ? null : Number(r.network_payout),
+      ...(needsViewerIp(provider.slug) && ip ? { geo: true } : {}),
     }));
 
     // Previous cache row (small JSON): decides whether the feed list changed.
@@ -1068,13 +1075,15 @@ async function getOrRefreshProviderCountry(
 ): Promise<CachedOffer[]> {
   const existing = await readCacheRow(provider.id, country);
   const fresh = existing && new Date(existing.expires_at).getTime() > Date.now();
-  if (fresh) return (existing.offers as unknown as CachedOffer[]) ?? [];
+  const stored = usableCachedOffers(provider.slug, (existing?.offers as unknown as CachedOffer[] | undefined) ?? []);
+  // A viewer-geo row without any geo entry is old US-server data: refresh it even if not expired.
+  if (fresh && (stored.length > 0 || !needsViewerIp(provider.slug))) return stored;
 
   // Skip the claim RPC when the row already shows it would fail (locked or in cooldown).
-  if (backgroundRefresh && !claimWouldFail(existing)) {
+  if (backgroundRefresh && (ip || !needsViewerIp(provider.slug)) && !claimWouldFail(existing)) {
     scheduleBackgroundRefresh(provider, country, settings, ip);
   }
-  return ((existing?.offers as unknown as CachedOffer[] | undefined) ?? []);
+  return stored;
 }
 
 /** Mirror of claim_feed_refresh's lock + cooldown check, on a row we already read. */
@@ -1235,7 +1244,7 @@ export async function buildFeaturedSnapshotOffers(
   // network has data). Add network offers already recorded as available in this exact country.
   // Never borrow another country's offers; if nothing matches, only manual offers show.
   if (collected.size < COLD_COUNTRY_MIN_NETWORK_OFFERS && providers.length > 0) {
-    for (const { id, providerId } of await coldCountryOffers(country, providers)) {
+    for (const { id, providerId } of await coldCountryOffers(country, providers.filter((p) => !needsViewerIp(p.slug)))) {
       collected.set(id, Math.max(collected.get(id) ?? 0, weightByProviderId.get(providerId) ?? 1));
     }
   }
@@ -1714,6 +1723,25 @@ async function enrichOffersWithClaimStatus(
   });
 }
 
+/** (instance, country) -> last time a viewer-geo refresh was considered. */
+const _viewerGeoCheckedAt = new Map<string, number>();
+
+/**
+ * Snapshot builds and the cron have no viewer IP, so viewer-geo feeds are refreshed from here, with the
+ * requesting user's IP and country, in the background (at most every 10 min per country and instance).
+ */
+function refreshViewerGeoFeeds(country: string, settings: FeedSettings, ip?: string | null) {
+  if (!ip || Date.now() - (_viewerGeoCheckedAt.get(country) ?? 0) < 10 * 60_000) return;
+  _viewerGeoCheckedAt.set(country, Date.now());
+  waitUntil(
+    (async () => {
+      for (const provider of await enabledProviders()) {
+        if (needsViewerIp(provider.slug)) await getOrRefreshProviderCountry(provider, country, settings, ip, true);
+      }
+    })().catch((err) => console.warn("[feed-cache] viewer-geo refresh failed:", err instanceof Error ? err.message : err)),
+  );
+}
+
 export async function getFeaturedFeedImpl(
   requestedCountry: string | null,
   scope: "home" | "all" | "games" | "apps",
@@ -1731,6 +1759,7 @@ export async function getFeaturedFeedImpl(
     userId ? fetchUserClaims(userId) : Promise.resolve([] as UserClaimRow[]),
   ]);
 
+  refreshViewerGeoFeeds(country, settings, ip);
   let base: readonly SnapshotOffer[];
   if (snapshot) {
     base = snapshot.offers;
@@ -2082,6 +2111,7 @@ export async function refreshAllFeedsImpl(
   const enqueue = (provider: OfferProvider, country: string) => {
     const key = `${provider.id}:${country}`;
     if (provider.enabled === false) return; // disabled providers are never refreshed or claimed
+    if (needsViewerIp(provider.slug)) return; // no viewer IP in the cron
     if (queued.has(key) || !needsRefresh(provider.id, country)) return;
     queued.add(key);
     // Locked by another instance or still in (backed-off) cooldown: the claim RPC would say no.

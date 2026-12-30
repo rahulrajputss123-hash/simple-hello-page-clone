@@ -149,7 +149,7 @@ export function QuestTracking() {
       console.log("[QuestTracking] Check-in day completed:", data);
       toast.success(
         data.stepReward
-          ? `🎉 Check-in Day Complete! You earned ${data.stepReward} coins!`
+          ? `🎉 Check-in Day Complete! You earned ${Math.round(data.stepReward * 1000)} coins!`
           : "🎉 Check-in Day Complete! Keep your streak going!",
       );
       // Refresh sessions and profile

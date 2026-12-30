@@ -162,7 +162,7 @@ export function SurveySettingsPanel() {
             <div className="space-y-0.5">
               <Label>Timewall</Label>
               <div className="text-xs text-muted-foreground">
-                Affects: home surveys, Timewall wall card
+                Affects: home surveys, /surveys and survey quests (Survey API). The offerwall card is not affected
               </div>
             </div>
             <Switch
