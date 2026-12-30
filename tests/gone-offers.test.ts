@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { OFFER_GONE_AFTER_MS, isOfferGone, limitKeepingPinned } from "@/lib/offers/gone-offers";
+import {
+  OFFER_GONE_AFTER_MS,
+  OFFER_WARN_AFTER_MS,
+  isOfferGone,
+  limitKeepingPinned,
+  offerNetworkState,
+} from "@/lib/offers/gone-offers";
 
 const latest = Date.parse("2026-12-30T03:00:00Z");
 const map = new Map([["p1", latest]]);
@@ -12,7 +18,7 @@ const offer = (last_seen_at: string | null, over: Record<string, unknown> = {}) 
 });
 
 describe("isOfferGone", () => {
-  it("is gone only when more than 7 days behind the provider's newest offer", () => {
+  it("is gone only when more than 3 days behind the provider's newest offer", () => {
     expect(isOfferGone(offer(at(0)), map)).toBe(false);
     expect(isOfferGone(offer(at(OFFER_GONE_AFTER_MS)), map)).toBe(false);
     expect(isOfferGone(offer(at(OFFER_GONE_AFTER_MS + 1000)), map)).toBe(true);
@@ -29,6 +35,17 @@ describe("isOfferGone", () => {
   it("a provider that stopped syncing hides nothing", () => {
     const stopped = new Map([["p1", Date.parse("2026-11-01T00:00:00Z")]]);
     expect(isOfferGone(offer("2026-10-31T00:00:00Z"), stopped)).toBe(false);
+  });
+});
+
+describe("offerNetworkState (admin)", () => {
+  it("warns after 1 day and reports gone after 3 days", () => {
+    expect(OFFER_WARN_AFTER_MS).toBe(86_400_000);
+    expect(OFFER_GONE_AFTER_MS).toBe(3 * 86_400_000);
+    expect(offerNetworkState(offer(at(OFFER_WARN_AFTER_MS)), map)).toBe("ok");
+    expect(offerNetworkState(offer(at(OFFER_WARN_AFTER_MS + 1000)), map)).toBe("warning");
+    expect(offerNetworkState(offer(at(OFFER_GONE_AFTER_MS + 1000)), map)).toBe("gone");
+    expect(offerNetworkState(offer(at(OFFER_GONE_AFTER_MS * 2), { source: "manual" }), map)).toBe("ok");
   });
 });
 

@@ -50,7 +50,7 @@ export const listOfferTasks = createServerFn({ method: "POST" })
 
     if (error) throw new Error(error.message);
 
-    const { isOfferGone } = await import("./offers/gone-offers");
+    const { offerNetworkState } = await import("./offers/gone-offers");
     const { providerLatestSeen } = await import("./offers/gone-offers.server");
     const latestSeen = await providerLatestSeen((data || []).map((t: any) => t.offers?.provider_id));
 
@@ -115,7 +115,7 @@ export const listOfferTasks = createServerFn({ method: "POST" })
         return {
           ...task,
           // Shown in the admin list: users no longer see this task.
-          network_gone: task.offers ? isOfferGone(task.offers, latestSeen) : false,
+          network_state: task.offers ? offerNetworkState(task.offers, latestSeen) : ("ok" as const),
           stats: {
             total_starts: starts,
             total_completions: completions,

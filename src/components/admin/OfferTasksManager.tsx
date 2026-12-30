@@ -28,7 +28,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { formatMoney } from "@/lib/coinquest";
+import { formatMoney, formatDateTime } from "@/lib/coinquest";
 import {
   listOfferTasks,
   saveOfferTask,
@@ -241,11 +241,17 @@ export function OfferTasksManager() {
                   <p className="text-xs text-muted-foreground">
                     {task.completions_count || 0} completed
                   </p>
-                  {(task.network_gone || offer?.is_active === false) && (
+                  {task.network_state === "gone" || offer?.is_active === false ? (
                     <p className="text-xs font-semibold text-destructive">
                       Network par offer band hai. Ye task users ko nahi dikh raha.
+                      {offer?.last_seen_at ? ` Aakhri baar mila: ${formatDateTime(offer.last_seen_at)}` : ""}
                     </p>
-                  )}
+                  ) : task.network_state === "warning" ? (
+                    <p className="text-xs font-semibold text-amber-600">
+                      Network ne ye offer 1 din se zyada se nahi bheja, check karo. Users ko abhi dikh raha hai.
+                      {offer?.last_seen_at ? ` Aakhri baar mila: ${formatDateTime(offer.last_seen_at)}` : ""}
+                    </p>
+                  ) : null}
                   {offer && (
                     <p className="text-xs text-muted-foreground">
                       {offer.countries?.length
