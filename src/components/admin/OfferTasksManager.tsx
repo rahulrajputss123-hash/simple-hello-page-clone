@@ -36,6 +36,7 @@ import {
   searchOffersForTasks,
   getOfferTaskPreviewMode,
   setOfferTaskPreviewMode,
+  setOfferTaskActive,
 } from "@/lib/offer-tasks.functions";
 
 type OfferTask = Awaited<ReturnType<typeof listOfferTasks>>[number];
@@ -69,6 +70,7 @@ export function OfferTasksManager() {
   const fetchTasks = useServerFn(listOfferTasks);
   const saveTask = useServerFn(saveOfferTask);
   const removeTask = useServerFn(deleteOfferTask);
+  const setActive = useServerFn(setOfferTaskActive);
   const searchOffers = useServerFn(searchOffersForTasks);
   const fetchPreviewMode = useServerFn(getOfferTaskPreviewMode);
   const savePreviewMode = useServerFn(setOfferTaskPreviewMode);
@@ -145,6 +147,15 @@ export function OfferTasksManager() {
       toast.success("Offer task saved");
       setForm(null);
       setShowOfferSearch(false);
+      invalidate();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const toggleActive = useMutation({
+    mutationFn: (v: { id: string; isActive: boolean }) => setActive({ data: v }),
+    onSuccess: (_res, v) => {
+      toast.success(v.isActive ? "Offer task ON" : "Offer task OFF");
       invalidate();
     },
     onError: (error: Error) => toast.error(error.message),
@@ -265,15 +276,7 @@ export function OfferTasksManager() {
                 <div className="flex items-center gap-2">
                   <Switch
                     checked={task.is_active}
-                    onCheckedChange={(value) => {
-                      save.mutate({
-                        id: task.id,
-                        offerId: task.offer_id,
-                        titleOverride: task.title_override || "",
-                        rewardAmount: String(task.reward_amount),
-                        isActive: value,
-                      });
-                    }}
+                    onCheckedChange={(value) => toggleActive.mutate({ id: task.id, isActive: value })}
                   />
                   <Button
                     size="icon"

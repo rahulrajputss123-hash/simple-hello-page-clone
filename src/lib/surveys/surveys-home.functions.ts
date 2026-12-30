@@ -76,7 +76,8 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
       // Cached 5 min per instance (admin-edited, identical for every user).
       const { exchangeRate, providers } = await getSurveyPricing();
 
-      const rate = Number(exchangeRate?.value ?? 100);
+      // 1000 coins = $1 (app_settings "exchange_rate" can override).
+      const rate = Number(exchangeRate?.value ?? 1000);
       const multiplierBySlug = new Map(
         (providers ?? []).map((p: any) => [p.slug, p.reward_multiplier ?? 0.8]),
       );
@@ -151,8 +152,8 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
       const theoremreachSurveys = result.surveys
         .filter((s) => s.network === "theoremreach")
         .map((s) => {
-          const multiplier = multiplierBySlug.get("theoremreach") ?? 0.8;
-          const coins = Math.round(s.payoutUsd * rate * multiplier);
+          // s.payoutUsd already includes the provider multiplier (CPI x multiplier).
+          const coins = Math.round(s.payoutUsd * rate);
           return {
             id: s.id,
             network: s.network,
