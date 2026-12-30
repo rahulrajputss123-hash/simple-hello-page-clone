@@ -94,7 +94,9 @@ function canFetchNetwork(network: SurveyNetwork, settings: Awaited<ReturnType<ty
       if (!settings.theoremreachEnabled) return false;
       return Boolean(process.env.THEOREMREACH_API_KEY && process.env.THEOREMREACH_SECRET_KEY);
     case "timewall":
-      return settings.timewallEnabled;
+      if (!settings.timewallEnabled) return false;
+      // Without the postback secret a completed survey could not be credited, so nothing is listed.
+      return !!(process.env.TIMEWALL_SURVEY_API_KEY && process.env.TIMEWALL_SURVEY_SECRET_KEY);
     case "rapidoreach":
       if (!settings.rapidoreachEnabled) return false;
       return Boolean(process.env.RAPIDOREACH_APP_KEY);
@@ -175,6 +177,8 @@ export type Survey = {
   conversionRate?: number; // 0-100 percentage
   entryLink: string;
   quotaIds?: number[]; // TheoremReach quota_ids
+  /** Not a survey: the link opens the network's profile form (TimeWall prescreener). */
+  isProfile?: boolean;
 };
 
 export type NetworkStatus = {
@@ -270,7 +274,7 @@ export async function fetchSurveyFeed(params: SurveyFeedParams): Promise<SurveyF
             surveys = await fetchTheoremReachSurveys(params);
             break;
           case "timewall":
-            surveys = []; // Timewall has no list API
+            surveys = await fetchTimewallSurveys(params);
             break;
           case "rapidoreach":
             surveys = await fetchRapidoReachSurveys(params);
@@ -353,7 +357,7 @@ function filterSurveys(surveys: Survey[], params: SurveyFeedParams): Survey[] {
   let filtered = surveys;
 
   if (params.minPayoutUsd != null && params.minPayoutUsd > 0) {
-    filtered = filtered.filter((s) => s.payoutUsd >= params.minPayoutUsd!);
+    filtered = filtered.filter((s) => s.isProfile || s.payoutUsd >= params.minPayoutUsd!);
   }
 
   if (params.maxLoi != null && params.maxLoi > 0) {
@@ -465,6 +469,74 @@ const getSurveyProviderRow = ttlCacheByKey(60_000, async (slug: string) => {
 
 /** Test/admin hook: forget cached provider rows. */
 export const clearSurveyProviderRowCache = () => getSurveyProviderRow.clear();
+
+/**
+ * Fetch TimeWall surveys (Survey API placement, separate from the TimeWall offerwall).
+ *
+ * POST https://api.timewall.io/get-surveys   Authorization: Bearer TIMEWALL_SURVEY_API_KEY (server only)
+ * Body: uid, ip, user_agent (the END USER's), limit, provider.
+ * Reply: { success, prescreener_required, surveys: [{ id, loi, usd_rate, currency_amount, link }] }
+ *  - usd_rate is taken as the publisher amount in USD; the user figure is usd_rate x reward_multiplier.
+ *    Credit comes from the postback (revenue x reward_multiplier), never from this list.
+ *  - prescreener_required: every link is the profile form, so ONE "complete your profile" entry is returned.
+ */
+export async function fetchTimewallSurveys(params: SurveyFeedParams): Promise<Survey[]> {
+  const apiKey = process.env.TIMEWALL_SURVEY_API_KEY;
+  if (!apiKey) throw new Error("Missing env: TIMEWALL_SURVEY_API_KEY");
+  if (!params.ip || !params.userAgent) throw new SurveyNetworkUnavailable("Missing user IP or user agent");
+
+  const provider = await getSurveyProviderRow("timewall");
+  if (!provider?.enabled || provider.status === "disabled") {
+    throw new SurveyNetworkUnavailable("TimeWall provider is not enabled");
+  }
+  const multiplier = Number(provider.reward_multiplier) || 0.8;
+
+  const response = await fetch("https://api.timewall.io/get-surveys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ uid: params.userId, ip: params.ip, user_agent: params.userAgent, limit: 10, provider: "all" }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const data = (await response.json().catch(() => null)) as {
+    success?: boolean;
+    prescreener_required?: boolean;
+    surveys?: Array<Record<string, unknown>>;
+  } | null;
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (data?.success !== true) throw new Error("TimeWall bad response");
+
+  const list = (data.surveys ?? []).filter(
+    (s) => typeof s["link"] === "string" && (s["link"] as string).startsWith("https://"),
+  );
+  if (list.length === 0) throw new SurveyNetworkUnavailable("No surveys for this user/country");
+
+  if (data.prescreener_required === true) {
+    return [
+      {
+        id: "timewall-profile",
+        network: "timewall",
+        title: "Complete your profile",
+        payoutUsd: 0,
+        loi: 0,
+        entryLink: list[0]!["link"] as string,
+        isProfile: true,
+      },
+    ];
+  }
+
+  return list.map((s) => {
+    const usd = Number(s["usd_rate"]);
+    const loi = Number(s["loi"] ?? 0);
+    return {
+      id: String(s["id"] ?? ""),
+      network: "timewall" as const,
+      title: `${Number.isFinite(loi) ? loi : 0} min survey`,
+      payoutUsd: Number.isFinite(usd) ? usd * multiplier : 0,
+      loi: Number.isFinite(loi) ? loi : 0,
+      entryLink: s["link"] as string,
+    };
+  });
+}
 
 /**
  * Fetch RapidoReach surveys (Survey API).
@@ -817,12 +889,3 @@ function signTheoremReachEntryLink(
   return `${urlWithProfile}${separator}hash=${hash}`;
 }
 
-/**
- * Get Timewall wall URL.
- * Timewall has no list API, so we return a single "wall" card.
- */
-export function getTimewallWallUrl(userId: string): string {
-  // This will use the existing buildOfferwallUrl logic for slug "timewall"
-  // Implementation will be in the server function that calls this
-  return ""; // Placeholder, actual URL built in handler
-}

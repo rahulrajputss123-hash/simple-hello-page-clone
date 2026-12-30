@@ -22,18 +22,36 @@
 // parsePostback ever runs; the hash check happens here because it is not the
 // generic HMAC scheme.
 
+import { createHmac } from "node:crypto";
 import type { SdkOfferwallAdapter } from "../types";
 import { field, numericField, providerSecret, secureEquals, sha256Hex } from "./_shared.server";
 
 /** Postback types that must NOT move money. Only "credit" (or empty) credits. */
 const NON_CREDIT_TYPES = new Set(["chargeback", "hold", "hold_cancelled"]);
 
+/** "Your postback URL up to the ?" as configured in the TimeWall placement. */
+const POSTBACK_BASE_URL = "https://cashgpt.in/api/public/offerwall/timewall";
+
+/**
+ * TimeWall {signature}: HMAC-SHA256(secret, base URL + every other parameter as name+value, names in
+ * byte order), lowercase hex.
+ */
+export function timewallSignature(params: Record<string, unknown>, secret: string): string {
+  const signed = Object.keys(params)
+    .filter((name) => name !== "signature")
+    .sort()
+    .map((name) => `${name}${String(params[name] ?? "")}`)
+    .join("");
+  return createHmac("sha256", secret).update(POSTBACK_BASE_URL + signed).digest("hex");
+}
+
 export const timewallSdkAdapter: SdkOfferwallAdapter = {
   slug: "timewall",
   integrationType: "web_sdk",
 
   parsePostback: (provider, payload) => {
-    const secret = providerSecret(provider);
+    // Two placements post here, each with its own secret: the offerwall and the Survey API.
+    const secrets = [providerSecret(provider), process.env["TIMEWALL_SURVEY_SECRET_KEY"] ?? ""].filter(Boolean);
     const userId = field(payload, "userid");
     const txid = field(payload, "txid");
     // Signed as the raw string TimeWall sent — never round/reformat.
@@ -42,8 +60,13 @@ export const timewallSdkAdapter: SdkOfferwallAdapter = {
     // An empty {type} macro means a normal credit.
     const type = (field(payload, "type") || "credit").toLowerCase();
 
-    const validSignature =
-      secret.length > 0 && secureEquals(sha256Hex(`${userId}${revenue}${secret}`), providedHash);
+    // {signature} (all parameters) when it matches, else the older {hash} (userID + revenue) as before.
+    const signature = field(payload, "signature");
+    const validSignature = secrets.some(
+      (secret) =>
+        (signature.length > 0 && secureEquals(timewallSignature(payload, secret), signature)) ||
+        secureEquals(sha256Hex(`${userId}${revenue}${secret}`), providedHash),
+    );
 
     const credited = validSignature && !NON_CREDIT_TYPES.has(type);
 
