@@ -241,6 +241,11 @@ export function OfferTasksManager() {
                   <p className="text-xs text-muted-foreground">
                     {task.completions_count || 0} completed
                   </p>
+                  {(task.network_gone || offer?.is_active === false) && (
+                    <p className="text-xs font-semibold text-destructive">
+                      Network par offer band hai. Ye task users ko nahi dikh raha.
+                    </p>
+                  )}
                   {offer && (
                     <p className="text-xs text-muted-foreground">
                       {offer.countries?.length
