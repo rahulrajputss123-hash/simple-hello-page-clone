@@ -632,6 +632,9 @@ export function OffersManager() {
                   value={form.requirements}
                   onChange={(event) => setForm({ ...form, requirements: event.target.value })}
                 />
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Har step alag line me likho. "Proof:" se shuru hone wali line batati hai ki screenshot me kya dikhna chahiye.
+                </p>
               </Field>
               <Field label="What not to do">
                 <Textarea

@@ -113,6 +113,15 @@ function mapCampaignToDisplay(c: any): DisplayCampaign {
   };
 }
 
+/** The slot counter shown on every task card (manual microtasks and offer tasks look the same). */
+function SlotsPill({ slotsLeft }: { slotsLeft: number | null | undefined }) {
+  return (
+    <span className="ml-auto shrink-0 rounded-full bg-background-alt px-2.5 py-1 text-[10px] font-semibold text-muted-foreground">
+      {slotsLeft == null ? "Unlimited slots" : `${slotsLeft} slot${slotsLeft === 1 ? "" : "s"} left`}
+    </span>
+  );
+}
+
 type TaskCardProps = { 
   campaign: DisplayCampaign;
 };
@@ -177,17 +186,11 @@ const TaskCard = memo(function TaskCard({ campaign }: TaskCardProps) {
             <span aria-hidden="true">{campaign.countryFlag}</span>
             <span className="truncate">{campaign.country}</span>
           </span>
-          <span>•</span>
-          <Phone className="size-3" />
-          <span className="shrink-0">{campaign.device}</span>
-          {campaign.slotsLeft !== null && (
-            <>
-              <span>•</span>
-              <span className="shrink-0 font-medium text-primary">
-                {campaign.slotsLeft} left
-              </span>
-            </>
-          )}
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <Phone className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{campaign.device}</span>
+          </span>
+          <SlotsPill slotsLeft={campaign.slotsLeft} />
         </div>
       </Link>
     );
@@ -240,9 +243,7 @@ const TaskCard = memo(function TaskCard({ campaign }: TaskCardProps) {
           <Phone className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate">{campaign.device}</span>
         </span>
-        <span className="ml-auto shrink-0 rounded-full bg-background-alt px-2.5 py-1 text-[10px] font-semibold text-muted-foreground">
-          {campaign.slotsLeft === null ? "Unlimited slots" : `${campaign.slotsLeft} slots left`}
-        </span>
+        <SlotsPill slotsLeft={campaign.slotsLeft} />
       </div>
     </Link>
   );
@@ -355,6 +356,7 @@ type OfferTaskCardProps = {
     devices?: string[];
     preview?: boolean;
     can_start?: boolean;
+    slots_left?: number | null;
   };
 };
 
@@ -396,7 +398,10 @@ const OfferTaskCard = memo(function OfferTaskCard({ task }: OfferTaskCardProps) 
           {task.devices && task.devices.length > 0 ? task.devices.join(", ") : "All devices"}
         </p>
       )}
-      <div className="mt-4">
+      <div className="mt-3 flex">
+        <SlotsPill slotsLeft={task.slots_left} />
+      </div>
+      <div className="mt-3">
         <Button
           className="w-full"
           variant="default"
