@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
+  Check,
+  ChevronDown,
   ExternalLink,
   Gift,
   Info,
-  ListChecks,
   MessageCircle,
   Upload,
   X,
@@ -24,6 +25,8 @@ import { resolveOfferClickUrl } from "@/lib/offers/click-url";
 import { TOROX_CLICK_URL_SENTINEL } from "@/lib/offers/constants";
 import { useAuth } from "@/lib/auth";
 import { providerLogoUrl } from "@/lib/offers/provider-logos";
+import { parseManualSteps } from "@/lib/offers/manual-steps";
+import { toPlainText } from "@/lib/text/plain-text";
 
 /**
  * Offer details view supporting 3 types:
@@ -76,7 +79,7 @@ function displayDevice(device: string): string {
 /**
  * Get platform icon SVG for a device label
  */
-function getPlatformIcon(device: string): JSX.Element | null {
+function getPlatformIcon(device: string): ReactElement | null {
   const lower = device.toLowerCase();
   
   if (lower === "android") {
@@ -173,8 +176,6 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
     : steps;
   
   const MAX_VISIBLE_STEPS = 8;
-  const hasMoreSteps = expandedSteps.length > MAX_VISIBLE_STEPS;
-  const visibleSteps = hasMoreSteps && !showAllSteps ? expandedSteps.slice(0, MAX_VISIBLE_STEPS) : expandedSteps;
 
   // Device labels: show "All devices" if empty, otherwise show chips
   const devices = offer?.devices ?? [];
@@ -344,6 +345,21 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
     window.open(link.url, "_blank", "noopener,noreferrer");
   };
 
+  // Manual offers have no network steps: build them from the requirements text (one per line).
+  const manual = parseManualSteps(toPlainText(offer?.requirements));
+  const stepItems: Array<{ label: string; usd: number }> = hasSteps
+    ? expandedSteps
+    : manual.steps.map((label) => ({ label, usd: 0 }));
+  const hasMoreSteps = stepItems.length > MAX_VISIBLE_STEPS;
+  const visibleSteps = hasMoreSteps && !showAllSteps ? stepItems.slice(0, MAX_VISIBLE_STEPS) : stepItems;
+  const description = toPlainText(offer?.description);
+  const amountText = offer ? (offerDisplayBadge(offer) ?? formatReward(offer.reward_amount)) : "";
+  const needsProof = !autoPostback && (manualProof || Boolean(showProofSection));
+
+  // Manual offers: where the user is (1 open / do the task, 2 upload proof, 3 get paid).
+  const stageLabels = [hasClickUrl ? "Open offer" : "Do the task", needsProof ? "Upload proof" : "Submit", "Get paid"];
+  const stage = isApproved ? 4 : isPending ? 3 : hasStarted || isType3 ? 2 : 1;
+
   // Button state
   const canSubmitProof = Boolean(proofPath);
   
@@ -355,11 +371,13 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
   const buttonDisabled =
     isSubmitting || !offer || (showProofSection && !canSubmitProof) || pendingBlocks || isApproved;
 
-  let buttonText = "I Understand, Continue";
+  // Only a plain reward amount goes into the button ("Start and earn $1.00"), never a percentage badge.
+  const plainAmount = offer && !offerDisplayBadge(offer) ? formatReward(offer.reward_amount) : null;
+  let buttonText = plainAmount ? `Start and earn ${plainAmount}` : "Start offer";
   if (isSubmitting) {
     buttonText = isType2 && hasStarted ? "Submitting…" : isType3 ? "Submitting…" : "Opening…";
   } else if (autoPostback) {
-    buttonText = "Open Offer";
+    buttonText = plainAmount ? `Start and earn ${plainAmount}` : "Open offer";
   } else if (isType2 && hasStarted) {
     buttonText = "Submit proof";
   } else if (isType3) {
@@ -388,112 +406,122 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
         ? "bg-jade/10 text-jade-dark border-jade/30"
         : "bg-destructive/10 text-destructive border-destructive/30";
 
-  return (
-    <div className="flex flex-col pb-28" data-testid="offer-details-page">
-      {/* Header */}
-      <div className="mb-4 flex items-start gap-3">
-        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-background-alt">
-          {showImage ? (
-            <img
-              src={offer!.image_url!}
-              alt=""
-              aria-hidden
-              loading="eager"
-              decoding="async"
-              onError={() => setBrokenImages((b) => ({ ...b, [offer!.id]: true }))}
-              className="size-full object-cover"
-              data-testid="offer-details-image"
-            />
-          ) : logoSrc ? (
-            <img
-              src={logoSrc}
-              alt=""
-              aria-hidden
-              loading="eager"
-              decoding="async"
-              onError={() => setBrokenImages((b) => ({ ...b, ["logo:" + offer!.id]: true }))}
-              className="size-full object-contain p-2"
-            />
-          ) : (
-            <Gift className="size-7 text-primary" data-testid="offer-details-icon" />
-          )}
-        </span>
-        <div className="min-w-0 flex-1">
-          <h1 className="text-lg font-bold" data-testid="offer-details-title">
-            {offer?.title ?? "Offer"}
-          </h1>
-          {offer && (
-            <p className="text-amount text-base text-gold-dark" data-testid="offer-details-amount">
-              {offerDisplayBadge(offer) ?? formatReward(offer.reward_amount)}
-            </p>
-          )}
-          
-          {/* Provider, Category, and Devices */}
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {offer?.provider_name && (
-              <span
-                className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary"
-                data-testid="offer-details-provider"
-              >
-                {offer.provider_name}
-              </span>
-            )}
-            {offer?.category && (
-              <span
-                className="rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent-foreground"
-                data-testid="offer-details-category"
-              >
-                {offer.category}
-              </span>
-            )}
-            {deviceLabels.map((device) => (
-              <span
-                key={device}
-                className="rounded-full border border-border bg-background-alt px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                data-testid="offer-details-device"
-              >
-                {device}
-              </span>
-            ))}
-          </div>
-          
-          {offer?.is_limited_deal && (
-            <span
-              data-testid="offer-details-deal-badge"
-              className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-gold-gradient px-2 py-0.5 text-[10px] font-bold uppercase text-gold-foreground shadow-gold"
-            >
-              Limited deal · one-time only
-            </span>
-          )}
-          {offer?.difficulty && (
-            <span
-              data-testid="offer-details-difficulty"
-              className="mt-1 inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold uppercase text-primary"
-            >
-              {offer.difficulty}
-            </span>
-          )}
-          {showStatusBadge && (
-            <span
-              className={`mt-2 inline-block rounded-full border px-2.5 py-1 text-[11px] font-semibold ${statusColor}`}
-            >
-              {statusText}
-            </span>
-          )}
-        </div>
-      </div>
+  const card = "rounded-2xl border border-border bg-card";
 
-      {/* Content */}
-      <div className="space-y-4">
+  return (
+    <div className="flex flex-col pb-36" data-testid="offer-details-page">
+      {/* Hero */}
+      <header className="rounded-3xl bg-jade-gradient p-4 text-primary-foreground shadow-lift">
+        <div className="flex items-start gap-3">
+          <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-2xl bg-background">
+            {showImage ? (
+              <img
+                src={offer!.image_url!}
+                alt=""
+                aria-hidden
+                loading="eager"
+                decoding="async"
+                onError={() => setBrokenImages((b) => ({ ...b, [offer!.id]: true }))}
+                className="size-full object-cover"
+                data-testid="offer-details-image"
+              />
+            ) : logoSrc ? (
+              <img
+                src={logoSrc}
+                alt=""
+                aria-hidden
+                loading="eager"
+                decoding="async"
+                onError={() => setBrokenImages((b) => ({ ...b, ["logo:" + offer!.id]: true }))}
+                className="size-full object-contain p-2"
+              />
+            ) : (
+              <Gift className="size-7 text-primary" data-testid="offer-details-icon" />
+            )}
+          </span>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-lg font-bold leading-snug" data-testid="offer-details-title">
+              {offer?.title ?? "Offer"}
+            </h1>
+            {offer?.provider_name && (
+              <p className="text-xs opacity-80" data-testid="offer-details-provider">
+                via {offer.provider_name}
+              </p>
+            )}
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  needsProof ? "bg-gold-gradient text-gold-foreground" : "bg-primary-foreground/20"
+                }`}
+              >
+                {autoPostback ? "✓ Auto verified" : needsProof ? "Proof needed" : "Reviewed by us"}
+              </span>
+              {offer?.is_limited_deal && (
+                <span
+                  data-testid="offer-details-deal-badge"
+                  className="rounded-full bg-gold-gradient px-2 py-0.5 text-[10px] font-bold uppercase text-gold-foreground"
+                >
+                  Limited deal · one-time only
+                </span>
+              )}
+              {showStatusBadge && (
+                <span className={`rounded-full border bg-background px-2 py-0.5 text-[10px] font-bold ${statusColor}`}>
+                  {statusText}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        {offer && (
+          <div className="mt-4">
+            <p className="text-[11px] uppercase tracking-wide opacity-75">
+              {stepItems.some((st) => st.usd > 0) ? "Total reward" : "Reward"}
+            </p>
+            <p className="text-amount text-3xl leading-none text-gold" data-testid="offer-details-amount">
+              {amountText}
+            </p>
+          </div>
+        )}
+      </header>
+
+      <div className="mt-3 space-y-3">
+        {/* Quick facts */}
+        <dl className="grid grid-cols-3 gap-2 text-center">
+          <div className={`${card} p-2`}>
+            <dt className="text-[11px] text-muted-foreground">Device</dt>
+            <dd className="mt-0.5 flex flex-wrap items-center justify-center gap-x-1 text-xs font-bold">
+              {deviceLabels.map((device) => (
+                <span key={device} className="inline-flex items-center" data-testid="offer-details-device">
+                  {getPlatformIcon(device)}
+                  {device}
+                </span>
+              ))}
+            </dd>
+          </div>
+          <div className={`${card} p-2`}>
+            <dt className="text-[11px] text-muted-foreground">Steps</dt>
+            <dd className="mt-0.5 text-xs font-bold">{stepItems.length || 1}</dd>
+          </div>
+          <div className={`${card} p-2`}>
+            <dt className="text-[11px] text-muted-foreground">{offer?.difficulty ? "Level" : "Type"}</dt>
+            <dd className="mt-0.5 truncate text-xs font-bold">
+              {offer?.difficulty ? (
+                <span data-testid="offer-details-difficulty">{offer.difficulty}</span>
+              ) : (
+                <span data-testid="offer-details-category">{offer?.category ?? "Offer"}</span>
+              )}
+            </dd>
+          </div>
+        </dl>
+
         {/* Read-only states */}
         {isPending && !autoPostback && (
-          <section className="rounded-xl border border-primary/30 bg-primary/5 p-3 text-sm text-primary">
+          <section className="rounded-2xl border border-primary/30 bg-primary/5 p-3 text-sm text-primary">
             We're reviewing your proof. You'll be notified once it's approved.
           </section>
         )}
-
         {isRejected && (
-          <section className="rounded-xl border border-destructive/30 bg-destructive/5 p-3">
+          <section className="rounded-2xl border border-destructive/30 bg-destructive/5 p-3">
             <p className="text-sm font-semibold text-destructive">Claim rejected</p>
             {offer?.claim_reject_reason && (
               <p className="mt-1 text-xs text-destructive/80">{offer.claim_reject_reason}</p>
@@ -501,127 +529,75 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
           </section>
         )}
 
-        {offer?.description && (
-          <section className="space-y-1">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              About this offer
-            </p>
-            <p className="text-sm leading-relaxed" data-testid="offer-details-description">
-              {offer.description}
-            </p>
-          </section>
-        )}
-
-        {/* Offer Info Section - Network, Category, Devices, Level */}
-        {(offer?.provider_name || offer?.category || deviceLabels.length > 0 || offer?.difficulty) && (
-          <section className="space-y-2 rounded-xl border border-border bg-background-alt p-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <Info className="mr-1 inline size-3.5" />
-              Offer Details
-            </p>
-            <div className="space-y-1.5 text-sm">
-              {offer?.provider_name && (
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Network:</span>
-                  <span className="font-semibold">{offer.provider_name}</span>
-                </div>
-              )}
-              {offer?.category && (
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Category:</span>
-                  <span className="font-semibold">{offer.category}</span>
-                </div>
-              )}
-              {deviceLabels.length > 0 && (
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Devices:</span>
-                  <span className="font-semibold flex items-center gap-2">
-                    {deviceLabels.map((device, i) => (
-                      <span key={device} className="inline-flex items-center">
-                        {i > 0 && <span className="mr-2">,</span>}
-                        {getPlatformIcon(device)}
-                        {device}
-                      </span>
-                    ))}
+        {/* Manual offers: progress */}
+        {!autoPostback && (
+          <ol className={`${card} flex items-start p-3`} data-testid="offer-details-progress">
+            {stageLabels.map((label, i) => {
+              const n = i + 1;
+              const done = n < stage;
+              const active = n === stage;
+              return (
+                <li key={label} className="relative flex flex-1 flex-col items-center gap-1 text-center">
+                  {i > 0 && <span aria-hidden className="absolute right-1/2 top-3 h-0.5 w-full bg-primary/20" />}
+                  <span
+                    aria-current={active ? "step" : undefined}
+                    className={`relative z-10 grid size-6 place-items-center rounded-full border-2 text-[11px] font-bold ${
+                      done || active
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-primary/40 bg-card text-primary"
+                    }`}
+                  >
+                    {done ? <Check className="size-3.5" /> : n}
                   </span>
-                </div>
-              )}
-              {offer?.difficulty && (
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Level:</span>
-                  <span className="font-semibold">{offer.difficulty}</span>
-                </div>
-              )}
-            </div>
-          </section>
+                  <span className={`text-[11px] ${active ? "font-bold" : "text-muted-foreground"}`}>{label}</span>
+                </li>
+              );
+            })}
+          </ol>
         )}
 
-        {offer?.requirements && !hasSteps && (
-          <section className="space-y-1">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <ListChecks className="mr-1 inline size-3.5" />
-              How to complete
-            </p>
-            <p
-              className="whitespace-pre-line text-sm leading-relaxed"
-              data-testid="offer-details-requirements"
-            >
-              {offer.requirements}
-            </p>
-          </section>
-        )}
-
-        {hasSteps && (
+        {/* Steps: timeline with rewards for network offers, numbered cards for manual ones */}
+        {stepItems.length > 0 && (
           <section className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <ListChecks className="mr-1 inline size-3.5" />
-              How to complete
-            </p>
-            <div className="space-y-1.5" data-testid="offer-details-steps">
+            <h2 className="text-sm font-bold">{hasSteps ? "Earn step by step" : "How to complete"}</h2>
+            <ol
+              className={hasSteps ? `${card} p-3` : "space-y-2"}
+              data-testid={hasSteps ? "offer-details-steps" : "offer-details-requirements"}
+            >
               {visibleSteps.map((step, index) => (
-                <div
+                <li
                   key={index}
-                  className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card p-2.5 text-sm"
+                  className={hasSteps ? "relative flex items-start gap-3 pb-4 last:pb-0" : `${card} flex items-start gap-3 p-3`}
                 >
-                  <div className="flex items-start gap-2.5">
-                    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-[11px] font-bold text-primary">
-                      {index + 1}
-                    </span>
-                    <span className="leading-relaxed">{step.label}</span>
-                  </div>
-                  {step.usd > 0 && (
-                    <span className="shrink-0 rounded-full bg-gold-gradient px-2 py-0.5 text-[11px] font-bold text-gold-foreground shadow-sm">
-                      {formatStepReward(step.usd)}
-                    </span>
+                  {hasSteps && index < visibleSteps.length - 1 && (
+                    <span aria-hidden className="absolute bottom-0 left-3 top-6 w-0.5 bg-primary/20" />
                   )}
-                </div>
+                  <span
+                    className={`grid size-6 shrink-0 place-items-center rounded-full text-[11px] font-bold ${
+                      hasSteps ? "bg-primary text-primary-foreground" : "bg-primary/10 text-primary"
+                    }`}
+                  >
+                    {index + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 break-words pt-0.5 text-sm leading-relaxed">{step.label}</span>
+                  {step.usd > 0 && (
+                    <span className="shrink-0 pt-0.5 text-sm font-bold text-gold-dark">{formatStepReward(step.usd)}</span>
+                  )}
+                </li>
               ))}
-            </div>
+            </ol>
             {hasMoreSteps && !showAllSteps && (
               <button
                 type="button"
                 onClick={() => setShowAllSteps(true)}
-                className="w-full rounded-lg border border-primary/25 bg-primary/5 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
+                className="w-full rounded-xl border border-primary/25 bg-primary/5 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
                 data-testid="offer-show-all-steps"
               >
-                Show all {expandedSteps.length} steps
+                Show all {stepItems.length} steps
               </button>
             )}
           </section>
         )}
-
-        <section
-          className="space-y-1 rounded-xl border border-destructive/30 bg-destructive/5 p-3"
-          data-testid="offer-details-warning"
-        >
-          <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-destructive">
-            <AlertTriangle className="size-3.5" />
-            What NOT to do
-          </p>
-          <p className="whitespace-pre-line text-sm leading-relaxed text-destructive">
-            {notAllowed}
-          </p>
-        </section>
 
         {/* Type 2: Show "open offer again" link when started */}
         {isType2 && hasStarted && (
@@ -635,17 +611,18 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
           </button>
         )}
 
+        {/* What the screenshot must show (before the upload box is available) */}
+        {needsProof && !showProofSection && manual.proofHint && !isPending && !isApproved && (
+          <p className={`${card} p-3 text-xs`}>
+            <span className="font-bold">Your proof must show: </span>
+            {manual.proofHint}
+          </p>
+        )}
+
         {/* Proof section for types 2 (started) and 3 */}
         {showProofSection && !isPending && !isApproved && (
-          <section className="space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3">
-            <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-primary">
-              <Upload className="size-3.5" />
-              Proof required
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Upload a screenshot (max 5 MB).{" "}
-              {!canSubmitProof && "Upload a screenshot to enable submit."}
-            </p>
+          <section className="space-y-2">
+            <h2 className="text-sm font-bold">Proof required</h2>
             <input
               ref={inputRef}
               type="file"
@@ -659,45 +636,64 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
             />
             {proofPath ? (
               <div
-                className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card p-2 text-xs"
+                className={`${card} flex items-center justify-between gap-2 p-3 text-xs`}
                 data-testid="offer-proof-uploaded"
               >
-                <span className="truncate">{proofName}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <Check className="size-4 shrink-0 text-primary" />
+                  <span className="truncate">{proofName}</span>
+                </span>
                 <button
                   type="button"
                   className="text-muted-foreground hover:text-destructive"
                   onClick={reset}
                   aria-label="Remove proof"
                 >
-                  <X className="size-3.5" />
+                  <X className="size-4" />
                 </button>
               </div>
             ) : (
-              <Button
+              <button
                 type="button"
-                variant="outline"
-                size="sm"
-                className="w-full"
                 disabled={uploading}
                 data-testid="offer-proof-upload-btn"
                 onClick={() => inputRef.current?.click()}
+                className="flex w-full flex-col items-center gap-1 rounded-2xl border-2 border-dashed border-primary/40 bg-primary/5 px-4 py-6 text-center transition-colors hover:bg-primary/10 disabled:opacity-60"
               >
-                {uploading ? "Uploading…" : "Choose file"}
-                <Upload className="ml-1 size-3.5" />
-              </Button>
+                <Upload className="size-6 text-primary" />
+                <span className="text-sm font-bold text-primary">{uploading ? "Uploading…" : "Upload screenshot"}</span>
+                {manual.proofHint && <span className="text-xs">Must show: {manual.proofHint}</span>}
+                <span className="text-[11px] text-muted-foreground">Image or PDF, up to 5 MB</span>
+              </button>
             )}
           </section>
         )}
 
-        {autoPostback && (
-          <section className="flex items-start gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs text-primary">
-            <Info className="size-4 shrink-0" />
-            <span>
-              Complete the offer on the partner page — your wallet will be credited automatically
-              when the network confirms it. No manual submission needed.
-            </span>
-          </section>
+        {description && (
+          <details className={`${card} group`} open={stepItems.length === 0}>
+            <summary className="flex cursor-pointer list-none items-center justify-between p-3 text-sm font-bold">
+              About this offer
+              <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </summary>
+            <p className="whitespace-pre-line px-3 pb-3 text-sm leading-relaxed" data-testid="offer-details-description">
+              {description}
+            </p>
+          </details>
         )}
+
+        <details
+          className="group rounded-2xl border border-destructive/30 bg-destructive/5"
+          data-testid="offer-details-warning"
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between p-3 text-sm font-bold text-destructive">
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="size-4" />
+              Rules: what NOT to do
+            </span>
+            <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
+          </summary>
+          <p className="whitespace-pre-line px-3 pb-3 text-sm leading-relaxed text-destructive">{notAllowed}</p>
+        </details>
 
         <button
           type="button"
@@ -730,6 +726,7 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
         <div className="mx-auto max-w-lg">
           <Button
             variant="jade"
+            size="lg"
             onClick={handlePrimaryAction}
             disabled={buttonDisabled}
             data-testid="offer-details-continue"
@@ -740,6 +737,13 @@ export function OfferDetailsView({ offer }: { offer: OfferDetailsData }) {
               <ArrowUpRight className="ml-1 size-3.5" />
             )}
           </Button>
+          <p className="mt-1.5 text-center text-[11px] text-muted-foreground">
+            {autoPostback
+              ? "Reward is added automatically once the network confirms it"
+              : needsProof
+                ? "Paid after we review your proof"
+                : "Paid after we review your claim"}
+          </p>
         </div>
       </div>
     </div>

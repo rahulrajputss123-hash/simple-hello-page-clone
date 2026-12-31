@@ -48,6 +48,7 @@ export default defineConfig({
       'tests/rapidoreach-surveys.test.ts',
       'tests/rapidoreach-diagnose.test.ts',
       'tests/plain-text.test.ts',
+      'tests/manual-steps.test.ts',
       'tests/viewer-geo.test.ts',
       'tests/timewall-surveys.test.ts',
       'tests/gone-offers.test.ts',
