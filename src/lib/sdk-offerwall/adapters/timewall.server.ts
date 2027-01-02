@@ -45,6 +45,18 @@ export function timewallSignature(params: Record<string, unknown>, secret: strin
   return createHmac("sha256", secret).update(POSTBACK_BASE_URL + signed).digest("hex");
 }
 
+/** True when this postback is signed with the Survey API placement's secret (not the offerwall's). */
+export function isSurveyPlacementPostback(payload: Record<string, unknown>): boolean {
+  const secret = process.env["TIMEWALL_SURVEY_SECRET_KEY"] ?? "";
+  if (!secret || secret === (process.env["TIMEWALL_SECRET_KEY"] ?? "")) return false;
+  const signature = field(payload, "signature");
+  if (signature.length > 0 && secureEquals(timewallSignature(payload, secret), signature)) return true;
+  return secureEquals(
+    sha256Hex(`${field(payload, "userid")}${field(payload, "revenue")}${secret}`),
+    field(payload, "hash"),
+  );
+}
+
 export const timewallSdkAdapter: SdkOfferwallAdapter = {
   slug: "timewall",
   integrationType: "web_sdk",

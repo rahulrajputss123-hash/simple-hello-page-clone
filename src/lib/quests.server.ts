@@ -2375,6 +2375,9 @@ export async function buildQuestOfferwallUrl(token: string, provider: any): Prom
   if (slug === "adswedmedia") {
     return `https://adswedmedia.com/offer/${appId}/${encodeURIComponent(token)}`;
   }
+  if (slug === "bitcotasks") {
+    return `https://bitcotasks.com/offerwall/${appId}/${encodeURIComponent(token)}`;
+  }
   if (slug === "playtime") {
     return `https://web.playtimeads.com/index.php?app_id=${encodeURIComponent(appId)}&user_id=${encodeURIComponent(token)}`;
   }
@@ -2416,10 +2419,13 @@ export async function getNetworkQuestProgressImpl(
     name: string;
     logoUrl: string | null;
     done: boolean;
+    openMode: "new_tab" | "iframe";
   }>;
   done: number;
   required: number;
 } | null> {
+  const { canBuildQuestWall } = await import("./quests/wall-url");
+  const { openModeOf } = await import("./sdk-offerwall/open-mode");
   // Get quest
   const { data: quest } = await db
     .from("quests")
@@ -2448,16 +2454,20 @@ export async function getNetworkQuestProgressImpl(
     // No session yet, return all providers as not done
     const { data: providers } = await db
       .from("sdk_offerwall_providers")
-      .select("id, name, logo_url")
+      .select("id, name, logo_url, slug, app_id, enabled, extra_config")
       .in("id", normalizedQuest.network_provider_ids);
 
     return {
-      providers: (providers ?? []).map((p: any) => ({
-        providerId: p.id,
-        name: p.name,
-        logoUrl: p.logo_url,
-        done: false,
-      })),
+      providers: (providers ?? [])
+        // A wall whose link cannot be built is not offered.
+        .filter((p: any) => canBuildQuestWall(p, process.env))
+        .map((p: any) => ({
+          providerId: p.id,
+          name: p.name,
+          logoUrl: p.logo_url,
+          done: false,
+          openMode: openModeOf(p.extra_config),
+        })),
       done: 0,
       required: normalizedQuest.required_count,
     };
@@ -2483,16 +2493,20 @@ export async function getNetworkQuestProgressImpl(
   // Get providers
   const { data: providers } = await db
     .from("sdk_offerwall_providers")
-    .select("id, name, logo_url")
+    .select("id, name, logo_url, slug, app_id, enabled, extra_config")
     .in("id", normalizedQuest.network_provider_ids);
 
   return {
-    providers: (providers ?? []).map((p: any) => ({
-      providerId: p.id,
-      name: p.name,
-      logoUrl: p.logo_url,
-      done: completedProviderIds.has(p.id),
-    })),
+    providers: (providers ?? [])
+      // Finished ones stay visible; others only if their wall link can be built.
+      .filter((p: any) => completedProviderIds.has(p.id) || canBuildQuestWall(p, process.env))
+      .map((p: any) => ({
+        providerId: p.id,
+        name: p.name,
+        logoUrl: p.logo_url,
+        done: completedProviderIds.has(p.id),
+        openMode: openModeOf(p.extra_config),
+      })),
     done: Math.min(totalCompletions, normalizedQuest.required_count),
     required: normalizedQuest.required_count,
   };

@@ -23,6 +23,7 @@ import type { SdkProviderInput } from "@/lib/sdk-offerwall/types";
 
 const PLATFORMS = ["android", "ios", "web"] as const;
 const INTEGRATION_TYPES = ["placeholder", "native_sdk", "web_sdk", "hybrid", "api"] as const;
+const OPEN_MODE_OPTIONS = ["new_tab", "iframe"] as const;
 const STATUSES = ["draft", "configured", "testing", "live", "disabled"] as const;
 const ROUNDING = ["nearest", "floor", "ceil"] as const;
 const IDENTITY_MODES = ["user_uuid", "hashed_uuid", "referral_code", "custom"] as const;
@@ -305,6 +306,13 @@ export function SdkOfferwallManager() {
                 value={form.integrationType}
                 options={INTEGRATION_TYPES}
                 onChange={(integrationType) => patch({ integrationType })}
+              />
+            </Field>
+            <Field label="Wall opens in (iframe only after testing on a phone)">
+              <Select
+                value={form.extraConfig?.["open_mode"] === "iframe" ? "iframe" : "new_tab"}
+                options={OPEN_MODE_OPTIONS}
+                onChange={(mode) => patch({ extraConfig: { ...form.extraConfig, open_mode: mode } })}
               />
             </Field>
             <Field label="Status">

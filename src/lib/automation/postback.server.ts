@@ -925,6 +925,19 @@ async function processQuestTokenPostback(
     return await creditNormalReward(provider, req, parsed, auth, userId, conversion.id, currencyAmount);
   }
 
+  // Network quest: this offer does not move the quest forward. With "also give the offer reward" ON the
+  // user is still paid for it; otherwise it stays absorbed by the quest.
+  async function notCounted(): Promise<PostbackResult> {
+    if (!shouldCreditWallet) {
+      return { ok: true, status: "credited", reason: "quest_absorbed", conversionId: conversion.id };
+    }
+    await supabaseAdmin
+      .from("sdk_offerwall_conversions")
+      .update({ status: "pending", reject_reason: null })
+      .eq("id", conversion.id);
+    return await creditNormalReward(provider, req, parsed, auth, userId, conversion.id, currencyAmount);
+  }
+
   // Inner function containing all quest processing logic
   async function processQuestLogic() {
   // ========== BRANCH: Feed Quest vs Network Quest ==========
@@ -1192,7 +1205,7 @@ async function processQuestTokenPostback(
         message: `BitcoTasks offer_type "${offerType}" does not count for network quest (only "offer" counts)`,
         context: { questKey: session.quest_key, offerType },
       });
-      return { ok: true, status: "credited", reason: "quest_absorbed", conversionId: conversion.id };
+      return await notCounted();
     }
   }
 
@@ -1213,7 +1226,7 @@ async function processQuestTokenPostback(
       message: `Quest conversion below minimum: $${usd.toFixed(2)} < $${minQualifyingUsd.toFixed(2)}`,
       context: { questKey: session.quest_key },
     });
-    return { ok: true, status: "credited", reason: "quest_absorbed", conversionId: conversion.id };
+    return await notCounted();
   }
 
   // Record the completion with an atomic step_index + per-provider provider_seq (with retry).
@@ -1242,7 +1255,7 @@ async function processQuestTokenPostback(
       message: `Provider limit reached for this quest session (${completionResult.maxPerProvider} per provider)`,
       context: { questKey: session.quest_key, sessionId: session.id, maxPerProvider: completionResult.maxPerProvider },
     });
-    return { ok: true, status: "credited", reason: "quest_absorbed", conversionId: conversion.id };
+    return await notCounted();
   }
   const completionInserted = completionResult.status === "inserted";
   const stepIndex = completionResult.status === "inserted" ? completionResult.stepIndex : 0;
@@ -1435,6 +1448,7 @@ async function processSurveyQuestProgress(params: {
   transactionId: string;
   offerId?: string;
   rewardUsd: number;
+  raw?: Record<string, unknown>;
 }): Promise<void> {
   const { userId, conversionId, provider, transactionId, offerId, rewardUsd } = params;
 
@@ -1445,8 +1459,14 @@ async function processSurveyQuestProgress(params: {
     return;
   }
 
-  // Survey ID is the offer_id from postback (survey ID from provider)
-  const surveyId = offerId || transactionId;
+  // TimeWall also posts tasks, clicks, streaks and screen-outs: those are not surveys.
+  const { countsAsSurveyCompletion, surveyDedupId } = await import("../quests/survey-count");
+  const fromSurveyPlacement =
+    provider.slug === "timewall" &&
+    (await import("../sdk-offerwall/adapters/timewall.server")).isSurveyPlacementPostback(params.raw ?? {});
+  if (!countsAsSurveyCompletion(provider.slug, params.raw, fromSurveyPlacement)) return;
+
+  const surveyId = surveyDedupId(provider.slug, offerId, transactionId);
   if (!surveyId) {
     await logAutomation({
       eventType: "quest_automation",
@@ -2205,6 +2225,8 @@ export async function processSdkPostback(req: PostbackRequest): Promise<Postback
       transactionId: parsed.providerTransactionId,
       offerId: parsed.providerOfferId,
       rewardUsd: reward,
+      // Unredacted request params: needed to tell which placement signed it.
+      raw: req.params,
     });
   } catch (error) {
     // Survey quest tracking failure must never roll back the wallet credit.

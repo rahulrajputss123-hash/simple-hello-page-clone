@@ -73,6 +73,8 @@ export type PublicSdkOfferwallProvider = {
   integrationType: string;
   status: string;
   displayOrder: number;
+  /** "iframe" = opens inside the app, otherwise a new tab. */
+  openMode: "new_tab" | "iframe";
   lockType: "none" | "time" | "earning";
   unlockAt: string | null;
   requiredLifetimeEarned: number | null;

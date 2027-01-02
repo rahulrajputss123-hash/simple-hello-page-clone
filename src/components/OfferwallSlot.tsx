@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { ExternalLink, Layers } from "lucide-react";
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useState, useRef } from "react";
+import { OfferwallFrame } from "@/components/OfferwallFrame";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -77,7 +78,7 @@ const OfferwallCard = memo(function OfferwallCard({
   onImageError,
   activeTimeQuestKey,
 }: {
-  provider: { id: string; name: string; tagline: string; logoUrl: string | null };
+  provider: { id: string; name: string; tagline: string; logoUrl: string | null; openMode?: "new_tab" | "iframe" };
   url: string | null;
   slug: string;
   onImageError: (id: string) => void;
@@ -96,6 +97,15 @@ const OfferwallCard = memo(function OfferwallCard({
     onImageError(provider.id);
   }, [provider.id, onImageError]);
 
+  const inApp = provider.openMode === "iframe";
+  // null = closed (no iframe in the page). The counter ignores a link that arrives after Close.
+  const [frame, setFrame] = useState<{ url: string | null } | null>(null);
+  const frameRequest = useRef(0);
+  const closeFrame = useCallback(() => {
+    frameRequest.current += 1;
+    setFrame(null);
+  }, []);
+
   const handleSignedUrlClick = useCallback(async (providerSlug: string) => {
     if (loading) return;
     setLoading(true);
@@ -112,8 +122,10 @@ const OfferwallCard = memo(function OfferwallCard({
       });
     }
 
-    // Open blank tab synchronously to avoid popup blockers
-    const tab = window.open("", "_blank");
+    // Open blank tab synchronously to avoid popup blockers (new-tab mode only)
+    const tab = inApp ? null : window.open("", "_blank");
+    const request = ++frameRequest.current;
+    if (inApp) setFrame({ url: null });
     
     try {
       let signedUrl: string;
@@ -129,16 +141,28 @@ const OfferwallCard = memo(function OfferwallCard({
         throw new Error("Unknown signed URL provider");
       }
       
-      if (tab) {
+      if (inApp) {
+        if (request === frameRequest.current) setFrame({ url: signedUrl });
+      } else if (tab) {
         tab.location.href = signedUrl;
       }
     } catch (err) {
       if (tab) tab.close();
+      if (inApp) closeFrame();
       toast.error(err instanceof Error ? err.message : `Failed to open ${providerSlug}`);
     } finally {
       setLoading(false);
     }
-  }, [fetchOfferwallMeUrl, fetchTheoremReachUrl, fetchToroxUrl, fetchRapidoReachUrl, loading, activeTimeQuestKey, startGrace, provider.id]);
+  }, [fetchOfferwallMeUrl, fetchTheoremReachUrl, fetchToroxUrl, fetchRapidoReachUrl, loading, activeTimeQuestKey, startGrace, provider.id, inApp, closeFrame]);
+
+  const openInApp = () => {
+    if (activeTimeQuestKey) {
+      void startGrace({ data: { questKey: activeTimeQuestKey, offerId: provider.id } }).catch((err) => {
+        console.warn("[active-time] Failed to start grace period:", err);
+      });
+    }
+    setFrame({ url });
+  };
 
   return (
     <article
@@ -178,6 +202,10 @@ const OfferwallCard = memo(function OfferwallCard({
             >
               {loading ? "Opening…" : "Open"} <ExternalLink className="size-3.5" />
             </Button>
+          ) : inApp ? (
+            <Button size="sm" variant="jade" className="mt-auto gap-1" onClick={openInApp}>
+              Open <ExternalLink className="size-3.5" />
+            </Button>
           ) : (
             <Button size="sm" variant="jade" className="mt-auto gap-1" asChild>
               <a href={url} target="_blank" rel="noopener noreferrer">
@@ -191,6 +219,7 @@ const OfferwallCard = memo(function OfferwallCard({
           </Button>
         )}
       </div>
+      {frame && <OfferwallFrame title={provider.name} url={frame.url} onClose={closeFrame} />}
     </article>
   );
 });
