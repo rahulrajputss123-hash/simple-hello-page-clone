@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
+import { openModeOf } from "./open-mode";
 import type { PublicSdkOfferwallProvider, SdkOfferwallProvider, SdkProviderInput } from "./types";
 import {
   OFFERWALL_HOME_CARDS_KEY,
@@ -71,7 +72,7 @@ export async function listPublicSdkProvidersImpl(
   let query = supabaseAdmin
     .from("sdk_offerwall_providers")
     .select(
-      "id, slug, name, tagline, logo_url, platforms, integration_type, status, display_order, app_id, lock_type, unlock_at, required_lifetime_earned",
+      "id, slug, name, tagline, logo_url, platforms, integration_type, status, display_order, app_id, lock_type, unlock_at, required_lifetime_earned, extra_config",
     )
     .eq("enabled", true)
     .order("display_order", { ascending: true })
@@ -112,6 +113,7 @@ export async function listPublicSdkProvidersImpl(
       status: row.status,
       appId: row.app_id,
       displayOrder: row.display_order,
+      openMode: openModeOf(r["extra_config"]),
       lockType,
       unlockAt,
       requiredLifetimeEarned,

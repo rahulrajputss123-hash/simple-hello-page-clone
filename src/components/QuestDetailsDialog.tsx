@@ -1,3 +1,4 @@
+import { OfferwallFrame } from "@/components/OfferwallFrame";
 import { AlertTriangle, ArrowUpRight, Check, ExternalLink, Info, Loader2, Play, Send } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -753,6 +754,9 @@ function NetworkQuestProviderGrid({
   const openNetwork = useServerFn(openQuestNetwork);
   const [opening, setOpening] = useState<string | null>(null);
   const openedWindowRef = useRef<Window | null>(null);
+  // In-app wall (iframe mode). null = closed, so no iframe is in the page.
+  const [frame, setFrame] = useState<{ title: string; url: string | null } | null>(null);
+  const frameRequest = useRef(0);
 
   // Fetch network quest progress
   const { data: progress, refetch } = useQuery({
@@ -775,14 +779,24 @@ function NetworkQuestProviderGrid({
     return () => window.removeEventListener("focus", handleFocus);
   }, [open, credited, refetch]);
 
+  const closeFrame = () => {
+    frameRequest.current += 1;
+    setFrame(null);
+    void refetch();
+  };
+
   const handleProviderClick = async (providerId: string) => {
     if (opening || credited) return;
+    const chosen = progress?.providers.find((p) => p.providerId === providerId);
+    const inApp = chosen?.openMode === "iframe";
 
     setOpening(providerId);
 
     try {
       // Pre-open the tab synchronously to avoid popup blockers
-      const newWindow = window.open("about:blank", "_blank");
+      const newWindow = inApp ? null : window.open("about:blank", "_blank");
+      const request = ++frameRequest.current;
+      if (inApp) setFrame({ title: chosen?.name ?? "Offerwall", url: null });
       openedWindowRef.current = newWindow;
 
       // Get the offerwall URL
@@ -790,12 +804,15 @@ function NetworkQuestProviderGrid({
 
       if ("url" in result && result.url) {
         // Navigate the pre-opened tab to the actual URL
-        if (newWindow) {
+        if (inApp) {
+          if (request === frameRequest.current) setFrame({ title: chosen?.name ?? "Offerwall", url: result.url });
+        } else if (newWindow) {
           newWindow.location.href = result.url;
         }
       } else {
         // Close the tab if we couldn't get a URL
         newWindow?.close();
+        setFrame(null);
         
         const errorMsg = "error" in result ? result.error : "Failed to open network";
         toast.error(errorMsg);
@@ -807,6 +824,7 @@ function NetworkQuestProviderGrid({
       }, 1000);
     } catch (error) {
       openedWindowRef.current?.close();
+      setFrame(null);
       toast.error(error instanceof Error ? error.message : "Unknown error");
     } finally {
       setOpening(null);
@@ -831,6 +849,7 @@ function NetworkQuestProviderGrid({
 
   return (
     <>
+      {frame && <OfferwallFrame title={frame.title} url={frame.url} onClose={closeFrame} />}
       {/* Providers section */}
       <section className="space-y-2" data-testid="quest-details-network-providers">
         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
