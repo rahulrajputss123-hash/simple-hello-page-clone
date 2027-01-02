@@ -1,12 +1,13 @@
 import { OfferwallFrame } from "@/components/OfferwallFrame";
-import { AlertTriangle, ArrowUpRight, Check, ExternalLink, Info, Loader2, Play, Send } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowUpRight, Check, ChevronDown, ExternalLink, Info, Loader2, Play, Send, Timer } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { AppBottomSheet } from "@/components/AppBottomSheet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatReward } from "@/lib/format-reward";
+import { SURVEY_PROVIDER_NAMES } from "@/lib/surveys/survey-ui-config";
 import { checkInToday, getNetworkQuestProgress, openQuestNetwork, fetchSurveyFeed, startSurveyQuest, getSurveyQuestProgress, startVideoStep, submitVideoCode } from "@/lib/quests.functions";
 import {
   deriveQuestView,
@@ -18,6 +19,37 @@ import { useCheckinHeartbeat } from "@/hooks/useCheckinHeartbeat";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActiveTimeProgress } from "@/components/ActiveTimeProgress";
 import { useServerFn } from "@tanstack/react-start";
+
+/** 1000 coins = $1. Survey quests show coins, like the survey cards elsewhere. */
+const toCoins = (usd: number) => Math.round(usd * 1000);
+
+/** A closed-by-default box: long lists and rules stay out of the way until tapped. */
+function Collapsible({
+  title,
+  danger = false,
+  testId,
+  children,
+}: {
+  title: string;
+  danger?: boolean;
+  testId?: string;
+  children: ReactNode;
+}) {
+  return (
+    <details
+      className={`group rounded-2xl border ${danger ? "border-destructive/30 bg-destructive/5" : "border-border bg-card"}`}
+      data-testid={testId}
+    >
+      <summary
+        className={`flex cursor-pointer list-none items-center justify-between gap-2 p-3 text-sm font-bold ${danger ? "text-destructive" : ""}`}
+      >
+        {title}
+        <ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="px-3 pb-3">{children}</div>
+    </details>
+  );
+}
 
 /**
  * Pre-start confirmation sheet for Starter Quests.
@@ -95,6 +127,19 @@ export function QuestDetailsDialog({
       setVideoCodeSubmitting(false);
     }
   };
+
+  const fetchNetworkProgress = useServerFn(getNetworkQuestProgress);
+  const fetchSurveyProgress = useServerFn(getSurveyQuestProgress);
+  const networkProgress = useQuery({
+    queryKey: ["network-quest-progress", quest?.key],
+    queryFn: () => fetchNetworkProgress({ data: { questKey: quest!.key } }),
+    enabled: open && !credited && quest?.quest_type === "network",
+  });
+  const surveyProgress = useQuery({
+    queryKey: ["survey-progress", quest?.key],
+    queryFn: () => fetchSurveyProgress({ data: { questKey: quest!.key } }),
+    enabled: open && !credited && quest?.quest_type === "survey",
+  });
 
   // Checkin quest specific: detect if today is incomplete
   const isCheckin = quest?.quest_type === "checkin";
@@ -175,6 +220,62 @@ export function QuestDetailsDialog({
   const completionBonus = (quest as any).yourReward ?? quest.reward_amount;
   const isTier1User = (quest as any).yourReward && (quest as any).yourReward > quest.reward_amount;
 
+  const totalReward: number = (() => {
+                if (quest.quest_type === "ads") {
+                  return completionBonus;
+                }
+                if (quest.quest_type === "survey") {
+                  // Survey quests: step rewards + completion bonus
+                  const requiredSurveys = quest.required_surveys ?? 5;
+                  const stepReward = quest.step_reward ?? 0;
+                  const totalStepRewards = requiredSurveys * stepReward;
+                  return totalStepRewards + completionBonus;
+                }
+                if (quest.quest_type === "network") {
+                  // Network quests: sum all step rewards + completion bonus
+                  const requiredCount = quest.required_count ?? 3;
+                  const baseReward = quest.step_reward ?? 0;
+                  const customRewards = quest.step_rewards ?? [];
+                  let totalStepRewards = 0;
+                  for (let i = 0; i < requiredCount; i++) {
+                    totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
+                  }
+                  return totalStepRewards + completionBonus;
+                }
+                if (quest.quest_type === "feed_ptc" || quest.quest_type === "feed_shortlink" || quest.quest_type === "feed_article") {
+                  // Feed quests: sum all step rewards + completion bonus
+                  const stepsCount = quest.steps_count ?? 10;
+                  const baseReward = quest.step_reward ?? 0;
+                  const customRewards = quest.step_rewards ?? [];
+                  let totalStepRewards = 0;
+                  for (let i = 0; i < stepsCount; i++) {
+                    totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
+                  }
+                  return totalStepRewards + completionBonus;
+                }
+                // Step-based quests: show total reward
+                const stepCount = quest.quest_type === "shortlink" 
+                  ? quest.shortlink_steps.length 
+                  : quest.quest_type === "checkin"
+                    ? quest.total_days ?? 3
+                    : quest.locker_urls.length;
+                const baseReward = quest.step_reward ?? 0;
+                const customRewards = quest.step_rewards ?? [];
+                let totalStepRewards = 0;
+                for (let i = 0; i < stepCount; i++) {
+                  totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
+                }
+                return totalStepRewards + completionBonus;
+  })();
+  const heroTotal = view?.total ?? 0;
+  const liveDone =
+    quest.quest_type === "network"
+      ? networkProgress.data?.done
+      : quest.quest_type === "survey"
+        ? surveyProgress.data?.completed
+        : undefined;
+  const heroDone = Math.max(0, Math.min(heroTotal, Math.floor(credited ? heroTotal : (liveDone ?? view?.progress ?? 0))));
+
   return (
     <AppBottomSheet
       open={open}
@@ -216,103 +317,80 @@ export function QuestDetailsDialog({
       }
     >
       <div className="space-y-4" data-testid="quest-details-dialog">
-        <div className="flex items-start gap-3">
-          {accent && (
-            <span
-              aria-hidden
-              className="grid size-10 shrink-0 place-items-center rounded-xl text-white"
-              style={{
-                background: accent.tile,
-                boxShadow: `0 6px 14px -4px ${accent.tileShadow}`,
-              }}
-            >
-              <accent.icon className="size-5" strokeWidth={2} />
-            </span>
-          )}
-          <div className="min-w-0 flex-1 text-left">
-            <p className="text-amount text-sm text-gold-dark" data-testid="quest-details-reward">
-              {(() => {
-                if (quest.quest_type === "ads") {
-                  return formatReward(completionBonus);
-                }
-                if (quest.quest_type === "survey") {
-                  // Survey quests: step rewards + completion bonus
-                  const requiredSurveys = quest.required_surveys ?? 5;
-                  const stepReward = quest.step_reward ?? 0;
-                  const totalStepRewards = requiredSurveys * stepReward;
-                  return totalStepRewards + completionBonus;
-                }
-                if (quest.quest_type === "network") {
-                  // Network quests: sum all step rewards + completion bonus
-                  const requiredCount = quest.required_count ?? 3;
-                  const baseReward = quest.step_reward ?? 0;
-                  const customRewards = quest.step_rewards ?? [];
-                  let totalStepRewards = 0;
-                  for (let i = 0; i < requiredCount; i++) {
-                    totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
-                  }
-                  return formatReward(totalStepRewards + completionBonus);
-                }
-                if (quest.quest_type === "feed_ptc" || quest.quest_type === "feed_shortlink" || quest.quest_type === "feed_article") {
-                  // Feed quests: sum all step rewards + completion bonus
-                  const stepsCount = quest.steps_count ?? 10;
-                  const baseReward = quest.step_reward ?? 0;
-                  const customRewards = quest.step_rewards ?? [];
-                  let totalStepRewards = 0;
-                  for (let i = 0; i < stepsCount; i++) {
-                    totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
-                  }
-                  return formatReward(totalStepRewards + completionBonus);
-                }
-                // Step-based quests: show total reward
-                const stepCount = quest.quest_type === "shortlink" 
-                  ? quest.shortlink_steps.length 
-                  : quest.quest_type === "checkin"
-                    ? quest.total_days ?? 3
-                    : quest.locker_urls.length;
-                const baseReward = quest.step_reward ?? 0;
-                const customRewards = quest.step_rewards ?? [];
-                let totalStepRewards = 0;
-                for (let i = 0; i < stepCount; i++) {
-                  totalStepRewards += customRewards[i] !== undefined ? customRewards[i] : baseReward;
-                }
-                return formatReward(totalStepRewards + completionBonus);
-              })()}
-            </p>
+        {/* Hero: total reward + progress */}
+        <header className="rounded-3xl bg-jade-gradient p-4 text-primary-foreground shadow-lift">
+          <div className="flex items-center gap-2">
             {accent && (
               <span
                 data-testid="quest-details-badge"
-                className="mt-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.07em]"
-                style={{ background: accent.badgeBg, color: accent.badgeInk }}
+                className="inline-flex items-center gap-1 rounded-full bg-primary-foreground/15 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.07em]"
               >
+                <accent.icon className="size-3" strokeWidth={2.5} />
                 {accent.label}
               </span>
             )}
-            {isTier1User && (
-              <span className="mt-1 block text-[10px] font-semibold text-primary/70">
-                🌍 Your country reward
-              </span>
-            )}
+            {isTier1User && <span className="text-[10px] font-semibold opacity-80">🌍 Your country reward</span>}
           </div>
-        </div>
+          <p className="mt-3 text-[11px] uppercase tracking-wide opacity-75">
+            {quest.quest_type === "survey" ? "Quest bonus (plus each survey's coins)" : "Total reward"}
+          </p>
+          <p className="text-amount text-3xl leading-none text-gold" data-testid="quest-details-reward">
+            {quest.quest_type === "survey" ? `${toCoins(totalReward)} coins` : formatReward(totalReward)}
+          </p>
+          {heroTotal > 0 && (
+            <div className="mt-3" data-testid="quest-details-progress">
+              <div className="mb-1 flex items-center justify-between text-xs">
+                <span className="font-semibold">
+                  {heroDone} of {heroTotal} {quest.quest_type === "active_time" ? "min" : "done"}
+                </span>
+                <span className="opacity-80">
+                  {heroDone >= heroTotal ? "Completed" : `${heroTotal - heroDone} more to go`}
+                </span>
+              </div>
+              {quest.quest_type === "survey" && heroTotal <= 6 ? (
+                <ol className="flex items-center">
+                  {Array.from({ length: heroTotal }, (_, i) => (
+                    <li key={i} className={`flex items-center ${i > 0 ? "flex-1" : ""}`}>
+                      {i > 0 && (
+                        <span className={`h-1 flex-1 ${i < heroDone ? "bg-gold-gradient" : "bg-primary-foreground/20"}`} />
+                      )}
+                      <span
+                        className={`grid size-7 shrink-0 place-items-center rounded-full text-xs font-bold ${
+                          i < heroDone
+                            ? "bg-gold-gradient text-gold-foreground"
+                            : i === heroDone
+                              ? "bg-background text-primary"
+                              : "bg-primary-foreground/20"
+                        }`}
+                      >
+                        {i < heroDone ? <Check className="size-3.5" strokeWidth={3} /> : i + 1}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <div className="h-2 overflow-hidden rounded-full bg-primary-foreground/20">
+                  <div
+                    className="h-full rounded-full bg-gold-gradient transition-all duration-300"
+                    style={{ width: `${Math.min(100, (heroDone / heroTotal) * 100)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </header>
 
         {view && (
-          <section className="space-y-1">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              About this quest
-            </p>
+          <Collapsible title="How it works">
             <p className="text-sm leading-relaxed" data-testid="quest-details-description">
               {view.description}
             </p>
-          </section>
+          </Collapsible>
         )}
 
         {view && (quest.quest_type === "shortlink" || quest.quest_type === "locker" || quest.quest_type === "feed_ptc" || quest.quest_type === "feed_shortlink" || quest.quest_type === "feed_article") && (
-          <section className="space-y-2" data-testid="quest-details-rewards">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Rewards
-            </p>
-            <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-sm">
+          <Collapsible title="Reward breakdown" testId="quest-details-rewards">
+            <div className="text-sm">
               <ul className="space-y-1.5">
                 {(() => {
                   const stepCount = quest.quest_type === "feed_ptc" || quest.quest_type === "feed_shortlink" || quest.quest_type === "feed_article"
@@ -377,16 +455,13 @@ export function QuestDetailsDialog({
                 })()}
               </ul>
             </div>
-          </section>
+          </Collapsible>
         )}
 
         {/* Checkin-specific rewards breakdown */}
         {view && quest.quest_type === "checkin" && (
-          <section className="space-y-2" data-testid="quest-details-checkin-rewards">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Daily Rewards
-            </p>
-            <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-sm">
+          <Collapsible title="Daily rewards" testId="quest-details-checkin-rewards">
+            <div className="text-sm">
               <ul className="space-y-1.5">
                 {(() => {
                   const totalDays = view.total;
@@ -449,34 +524,9 @@ export function QuestDetailsDialog({
                 })()}
               </ul>
             </div>
-          </section>
+          </Collapsible>
         )}
 
-        {view && started && (
-          <section className="space-y-1" data-testid="quest-details-progress">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Your progress
-            </p>
-            {quest.quest_type === "active_time" && activeTimeProgress ? (
-              <ActiveTimeProgress
-                totalMinutes={activeTimeProgress.total_seconds / 60}
-                targetMinutes={quest.target_minutes ?? 30}
-                todayMinutes={activeTimeProgress.today_seconds / 60}
-                dailyCapMinutes={quest.daily_cap_minutes ?? 120}
-                isPaused={false}
-              />
-            ) : (
-              <p className="text-sm leading-relaxed">
-                <span className="font-semibold [font-variant-numeric:tabular-nums]">
-                  {view.progress} / {view.total}
-                </span>{" "}
-                <span className="text-muted-foreground">
-                  complete — {view.remaining} more to finish.
-                </span>
-              </p>
-            )}
-          </section>
-        )}
 
         {quest.quest_type === "shortlink" && view && (
           <section
@@ -714,20 +764,37 @@ export function QuestDetailsDialog({
           </>
         )}
 
+        {quest.quest_type === "survey" && (
+          <Collapsible title="Reward breakdown">
+            <ul className="space-y-1.5 text-sm">
+              <li className="flex justify-between gap-2">
+                <span>Each survey</span>
+                <span className="font-semibold">coins on the card</span>
+              </li>
+              <li className="flex justify-between gap-2">
+                <span>Step reward</span>
+                <span className="font-semibold tabular-nums">
+                  {toCoins(quest.step_reward ?? 0)} coins × {quest.required_surveys ?? 5}
+                </span>
+              </li>
+              <li className="flex justify-between gap-2 border-t border-border pt-1.5">
+                <span>Completion bonus</span>
+                <span className="font-semibold tabular-nums">{toCoins(completionBonus)} coins</span>
+              </li>
+            </ul>
+          </Collapsible>
+        )}
         {quest.quest_type !== "active_time" && quest.quest_type !== "checkin" && (
-          <section
-            className="space-y-1 rounded-xl border border-destructive/30 bg-destructive/5 p-3"
-            data-testid="quest-details-rules"
+          <Collapsible
+            title={quest.quest_type === "survey" ? "Rules: screen-outs do not count" : "Rules: no VPN, one account"}
+            danger
+            testId="quest-details-rules"
           >
-            <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-destructive">
-              <AlertTriangle className="size-3.5" />
-              Before you start
-            </p>
             <p className="text-sm leading-relaxed text-destructive">
               Complete the required action fully — closing early won&apos;t count. No VPN, no multiple
               accounts and no emulators, or the reward may be withheld.
             </p>
-          </section>
+          </Collapsible>
         )}
       </div>
     </AppBottomSheet>
@@ -846,6 +913,8 @@ function NetworkQuestProviderGrid({
   const doneCount = progress?.done ?? 0;
   const required = progress?.required ?? requiredCount;
   const totalNetworks = providers.length;
+  // Step rewards go by completion order, so this is what the NEXT finished offer pays.
+  const nextReward = customRewards[doneCount] ?? baseReward;
 
   return (
     <>
@@ -868,7 +937,7 @@ function NetworkQuestProviderGrid({
                 onClick={() => !isDone && !isNotNeeded && handleProviderClick(provider.providerId)}
                 disabled={isDone || isOpening || credited || isNotNeeded}
                 className={`
-                  relative flex min-h-[80px] flex-col items-center justify-center gap-2 rounded-xl border p-3 transition-all
+                  relative flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-xl border p-3 transition-all
                   ${isDone 
                     ? "border-primary/30 bg-primary/10 opacity-80 cursor-default" 
                     : isNotNeeded
@@ -897,6 +966,11 @@ function NetworkQuestProviderGrid({
                   {provider.name}
                 </span>
 
+                {!isDone && !isNotNeeded && (
+                  <span className="text-[11px] font-bold text-gold-dark">
+                    {nextReward > 0 ? `+${formatReward(nextReward)} · Open` : "Open"}
+                  </span>
+                )}
                 {isDone && (
                   <>
                     <div className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-white">
@@ -929,12 +1003,8 @@ function NetworkQuestProviderGrid({
         </p>
       </section>
 
-      {/* Rewards section */}
-      <section className="space-y-2" data-testid="quest-details-network-rewards">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Rewards
-        </p>
-        <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-sm">
+      <Collapsible title="Reward breakdown" testId="quest-details-network-rewards">
+        <div className="text-sm">
           <ul className="space-y-1.5">
             {baseReward > 0 && (
               <li className="flex items-center justify-between gap-2">
@@ -958,21 +1028,17 @@ function NetworkQuestProviderGrid({
             </li>
           </ul>
         </div>
-      </section>
-
-      {/* Instructions */}
-      <section
-        className="flex items-start gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs text-primary"
-        data-testid="quest-details-network-info"
-      >
-        <Info className="size-4 shrink-0" />
+      </Collapsible>
+      <Collapsible title="How it works" testId="quest-details-network-info">
+        <p className="text-xs leading-relaxed">
         <span>
           Tap a network above to open its offerwall. Complete an <strong>offer, survey, or task</strong> inside the network.
           {quest.min_qualifying_usd > 0 && (
             <> Choose an offer that pays at least <strong>${quest.min_qualifying_usd.toFixed(2)}</strong> so it counts.</>
           )}
         </span>
-      </section>
+        </p>
+      </Collapsible>
     </>
   );
 }
@@ -1021,7 +1087,7 @@ function SurveyQuestFeed({
   });
 
   // Fetch progress
-  const { data: progress, refetch: refetchProgress } = useQuery({
+  const { refetch: refetchProgress } = useQuery({
     queryKey: ["survey-progress", quest.key],
     queryFn: () => fetchProgress({ data: { questKey: quest.key } }),
     enabled: open && !credited,
@@ -1077,27 +1143,9 @@ function SurveyQuestFeed({
 
   const surveys = feedData?.surveys ?? [];
   const networks = feedData?.networks ?? [];
-  const completed = progress?.completed ?? 0;
-  const required = progress?.required ?? quest.required_surveys ?? 5;
 
   return (
     <>
-      {/* Progress */}
-      <section className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">Survey Progress</span>
-          <span className="text-xs text-muted-foreground">
-            {completed} / {required} completed
-          </span>
-        </div>
-        <div className="h-2 overflow-hidden rounded-full bg-muted">
-          <div
-            className="h-full bg-primary transition-all duration-300"
-            style={{ width: `${Math.min(100, (completed / required) * 100)}%` }}
-          />
-        </div>
-      </section>
-
       {/* Network Status (show errors if any) */}
       {networks.length > 0 && networks.some(n => !n.ok || n.reason) && (
         <section className="space-y-1">
@@ -1122,7 +1170,7 @@ function SurveyQuestFeed({
 
       {/* Survey Feed */}
       <section className="space-y-3">
-        <h3 className="text-sm font-semibold">Available Surveys</h3>
+        <h3 className="text-sm font-bold">Pick a survey</h3>
         
         {isLoading ? (
           <div className="flex items-center justify-center py-8">
@@ -1137,34 +1185,33 @@ function SurveyQuestFeed({
         ) : (
           <div className="space-y-2">
             {surveys.map((survey: any) => {
-              // Regular survey card
+              const isProfile = Boolean(survey.isProfile);
               return (
                 <button
                   key={`${survey.network}-${survey.id}`}
                   onClick={() => handleSurveyClick(survey)}
                   disabled={opening === survey.id || credited}
-                  className="w-full flex items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+                  className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-transform active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isProfile ? "border-gold/50 bg-gold/10" : "border-border bg-card"
+                  }`}
                 >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-2 mb-1">
-                      <span className="font-medium text-sm line-clamp-1">{survey.title}</span>
-                      {!survey.isProfile && (
-                        <span className="shrink-0 font-semibold text-primary">
-                          +${survey.payoutUsd.toFixed(2)}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                      <span>{survey.isProfile ? "To unlock surveys" : `${survey.loi} min`}</span>
-                      {survey.rating && <span>★ {survey.rating.toFixed(1)}</span>}
-                      <span className="capitalize">{survey.network.replace("research", "")}</span>
-                    </div>
-                  </div>
-                  {opening === survey.id ? (
-                    <Loader2 className="size-4 shrink-0 animate-spin text-primary mt-0.5" />
-                  ) : (
-                    <ExternalLink className="size-4 shrink-0 text-muted-foreground mt-0.5" />
-                  )}
+                  <span className="min-w-0 flex-1">
+                    {isProfile ? (
+                      <span className="block text-sm font-bold">Complete your profile</span>
+                    ) : (
+                      <span className="block text-base font-extrabold leading-tight text-gold-dark">
+                        {survey.payoutCoins} coins
+                      </span>
+                    )}
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {SURVEY_PROVIDER_NAMES[survey.network] ?? survey.network}
+                      {isProfile ? " · unlocks more surveys" : ` · ${survey.loi} min`}
+                      {survey.rating ? ` · ★ ${survey.rating.toFixed(1)}` : ""}
+                    </span>
+                  </span>
+                  <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-primary px-4 text-xs font-bold text-primary-foreground">
+                    {opening === survey.id ? <Loader2 className="size-3.5 animate-spin" /> : isProfile ? "Open" : "Start"}
+                  </span>
                 </button>
               );
             })}
@@ -1172,16 +1219,9 @@ function SurveyQuestFeed({
         )}
       </section>
 
-      {/* Info */}
-      <section className="flex items-start gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs text-primary">
-        <Info className="size-4 shrink-0" />
-        <span>
-          Complete surveys from the list above. You'll earn <strong>80% of the survey payout</strong>{" "}
-          plus a <strong>${(quest.step_reward ?? 0).toFixed(2)} step reward</strong> per survey.
-          After completing all {required} surveys, you'll receive a{" "}
-          <strong>${completionBonus.toFixed(2)} completion bonus</strong>.
-        </span>
-      </section>
+      <p className="text-center text-xs text-muted-foreground">
+        A survey counts once it is completed and confirmed. You get the coins on the card plus the step reward.
+      </p>
     </>
   );
 }

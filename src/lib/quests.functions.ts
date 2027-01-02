@@ -683,8 +683,20 @@ export const fetchSurveyFeed = createServerFn({ method: "POST" })
     // The "complete your profile" entry goes first (payout 0 would sort it last).
     allSurveys.sort((a, b) => Number(Boolean(b.isProfile)) - Number(Boolean(a.isProfile)));
 
+    // Coins the user gets for each survey (1000 coins = $1), for the cards. CPX reports the publisher
+    // amount, so its multiplier is applied here; the other networks' payoutUsd already includes it.
+    const [{ data: rateRow }, { data: cpxRow }] = await Promise.all([
+      supabaseAdmin.from("app_settings").select("value").eq("key", "exchange_rate").maybeSingle(),
+      supabaseAdmin.from("sdk_offerwall_providers").select("reward_multiplier").eq("slug", "cpxresearch").maybeSingle(),
+    ]);
+    const coinRate = Number(rateRow?.value ?? 1000);
+    const cpxMultiplier = Number(cpxRow?.reward_multiplier ?? 0.8);
+
     // Combine: sorted by performance
-    const sortedSurveys = allSurveys;
+    const sortedSurveys = allSurveys.map((survey) => ({
+      ...survey,
+      payoutCoins: Math.round(survey.payoutUsd * coinRate * (survey.network === "cpxresearch" ? cpxMultiplier : 1)),
+    }));
 
     console.log(`[quest-survey-feed] Final survey count: ${sortedSurveys.length}`);
 
@@ -933,6 +945,7 @@ export const getQuestActiveTimeProgress = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(withServerTiming("getQuestActiveTimeProgress", async ({ data, context }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     // 1. Read progress from quest_active_time_progress (no FK to quests)
     const { data: progress, error: progressError } = await supabaseAdmin
       .from("quest_active_time_progress")
