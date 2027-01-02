@@ -680,6 +680,9 @@ export const fetchSurveyFeed = createServerFn({ method: "POST" })
 
     console.log(`[quest-survey-feed] After performance sort: ${allSurveys.length} surveys`);
 
+    // The "complete your profile" entry goes first (payout 0 would sort it last).
+    allSurveys.sort((a, b) => Number(Boolean(b.isProfile)) - Number(Boolean(a.isProfile)));
+
     // Combine: sorted by performance
     const sortedSurveys = allSurveys;
 

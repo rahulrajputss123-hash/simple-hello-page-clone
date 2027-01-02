@@ -220,6 +220,9 @@ export const fetchSurveysList = createServerFn({ method: "POST" })
         return scoreB - scoreA; // Highest score first
       });
 
+      // The "complete your profile" card goes first: with payout 0 the sort put it at the very end.
+      allSurveys.sort((a, b) => Number("isProfile" in b) - Number("isProfile" in a));
+
       return {
         surveys: allSurveys,
         networks: result.networks,
